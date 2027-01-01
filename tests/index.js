@@ -27,3 +27,4 @@ import './toc_dialog_selection_stability.test.mjs';
 import './toc_import_layout.test.mjs';
 import './window_drag_region.test.mjs';
 import './inline_note_and_context_menu.test.mjs';
+import './reader_area_excerpt_anchor.test.mjs';

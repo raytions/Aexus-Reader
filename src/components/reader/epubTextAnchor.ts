@@ -7,7 +7,7 @@ export interface TextIndex {text:string;spans:Span[];digest:string}
 export const sources=new WeakMap<HTMLElement,TextIndex>();
 
 export function captureQuoteStart(surface:HTMLElement,range:Range):ReaderTextGeometryAnchor|undefined {
-  const article=surface.querySelector<HTMLElement>(".ar-epub-article");
+  const article=surface.querySelector<HTMLElement>(".ar-reader-article");
   const source=article&&sources.get(article);
   if(!source?.digest)return;
   const start=range.startContainer;

@@ -120,7 +120,8 @@ export function ReaderPage(props: PageProps) {
   const liveRectRef = useRef<SVGRectElement>(null);
   const livePathRef = useRef<SVGPathElement>(null);
   const generation=props.contentGeneration??0;
-  const geometry=useEpubInkGeometry(paper,doc.format==="epub",index,generation,props.annotations,props.layoutSig);
+  const isReflowable=doc.format==="epub"||doc.format==="markdown";
+  const geometry=useEpubInkGeometry(paper,isReflowable,index,generation,props.annotations,props.layoutSig,doc.format==="epub");
   function writeMark(value:PageAnnotation,text=false){try{const mark=geometry.capture(value);if(text)props.onTextbox(mark);else props.onInk(mark);}catch(e){onError(e instanceof Error&&e.message.startsWith("EPUB ")?t("此处尚无可定位的章节文字，请在正文排版完成后重试",e.message):e);}}
   const [decodeError,setDecodeError]=useState<{src:string|null;retry:number;message:string}|null>(null);
   const [retry,setRetry]=useState(0);
@@ -166,7 +167,7 @@ export function ReaderPage(props: PageProps) {
     if(raster||!paper.current)return;
     const projected=projectQuotes(paper.current,props.excerpts.filter(e=>e.kind==="text"&&e.rects.length>0));
     const surface=paper.current;
-    if(doc.format==="epub")for(const ex of props.excerpts){
+    if(isReflowable)for(const ex of props.excerpts){
       if(projected.has(ex.id)||!ex.rects.length)continue;
       projected.set(ex.id,ex.rects.map(rect=>projectEpubRegion(surface,rect,ex.textGeometryAnchor)));
     }
@@ -174,9 +175,9 @@ export function ReaderPage(props: PageProps) {
     const current=props.draft;
     setDraftGeometry(current?.page===index&&current.textGeometryAnchor&&current.kind!=="text"
       ?projectEpubGeometry(paper.current,current.textGeometryAnchor):null);
-  },[size.w,size.h,props.excerpts,props.draft,raster,index,geometry.revision,props.layoutSig,flow,doc.format]);
+  },[size.w,size.h,props.excerpts,props.draft,raster,index,geometry.revision,props.layoutSig,flow,isReflowable]);
   const draft=props.draft&&draftGeometry?{...props.draft,rects:[draftGeometry.rect],outline:draftGeometry.points}:props.draft;
-  const jumpRect=props.jumpInkId&&doc.format==="epub"
+  const jumpRect=props.jumpInkId&&isReflowable
     ? projectedInk.find(mark=>mark.id===props.jumpInkId)?.rect
     : (props.jumpQuoteId?quotes.get(props.jumpQuoteId)?.[0]:undefined)??props.jumpRect;
   const excerptRows = useMemo(() => annotationsVisible ? props.excerpts.flatMap(ex => {

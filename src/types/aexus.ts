@@ -244,6 +244,7 @@ export interface ReaderTextGeometryAnchor {
   sourceTextDigest: string;
   points: ReaderTextAnchorPoint[];
   rectCorners: ReaderTextAnchorPoint[][];
+  pointSpace?: "frame";
 }
 
 export interface PageAnnotation {

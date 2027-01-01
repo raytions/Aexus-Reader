@@ -921,7 +921,7 @@ function ReaderSession(props:Props){
         if(!explicit&&sameSource&&excerpt&&surface&&["epub","markdown"].includes(doc.format)){
           const quote=excerpt.kind==="text"&&joinedSourceRects(projectQuotes(surface,[excerpt]).get(excerpt.id)??[]);
           if(quote)rect=quote;
-          else if(doc.format==="epub"&&rect)rect=projectEpubRegion(surface,rect,excerpt.textGeometryAnchor);
+          else if((doc.format==="epub"||doc.format==="markdown")&&rect)rect=projectEpubRegion(surface,rect,excerpt.textGeometryAnchor);
         }
         if(doc.format==="media" && explicit)throw new Error("Media source jumps use a time range");
         if(!rect&&(excerptID||nodeID)&&doc.format!=="media"){
@@ -983,7 +983,7 @@ function ReaderSession(props:Props){
               await readerFrame(req.signal,deadline);surface=port.current?.querySelector<HTMLElement>(selector);
             }
             rects=surface?projectQuotes(surface,[{id:"requested",text:quote,rects:[]}],range=>{
-              if(surface&&doc.format==="epub")textGeometryAnchor=captureQuoteStart(surface,range);
+              if(surface&&(doc.format==="epub"||doc.format==="markdown"))textGeometryAnchor=captureQuoteStart(surface,range);
             }).get("requested")??[]:[];
             if(!rects.length)throw new Error("The quoted text was not located on the mounted page; supply exact region bounds");
           }

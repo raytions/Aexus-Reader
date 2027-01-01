@@ -102,6 +102,77 @@ function nearest(index:TextIndex,client:P){
 }
 function corners(r:CodableRect){return [{x:r.x,y:r.y},{x:r.x+r.width,y:r.y},{x:r.x+r.width,y:r.y+r.height},{x:r.x,y:r.y+r.height}];}
 function surfaceRect(paper:HTMLElement|null){if(!paper)return null;const b=paper.getBoundingClientRect();return b.width&&b.height?b:null;}
+function rectsOverlap(a:{left:number;top:number;right:number;bottom:number},b:{left:number;top:number;right:number;bottom:number}){
+  return a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom;
+}
+function spanAt(source:TextIndex,offset:number){
+  return source.spans.find(s=>offset>=s.start&&offset<s.end);
+}
+function coveredRangeIn(source:TextIndex,target:{left:number;top:number;right:number;bottom:number}){
+  const probe=document.createRange();
+  let firstOffset:number|null=null,lastOffset:number|null=null;
+  let hitLeft=Infinity,hitRight=-Infinity;
+  for(const item of source.spans){
+    if(!item.node.isConnected)continue;
+    const to=item.from+item.end-item.start;
+    if(!item.node.data.slice(item.from,to).trim())continue;
+    probe.setStart(item.node,item.from);probe.setEnd(item.node,to);
+    const hit=Array.from(probe.getClientRects()).some(r=>r.width>0.5&&r.height>0.5&&rectsOverlap(r,target));
+    if(!hit)continue;
+    for(let i=item.from;i<to;){
+      const cp=item.node.data.codePointAt(i);
+      const step=cp&&cp>0xffff?2:1;
+      const ch=item.node.data.slice(i,i+step);
+      if(/\S/.test(ch)){
+        probe.setStart(item.node,i);probe.setEnd(item.node,Math.min(item.node.length,i+step));
+        const r=Array.from(probe.getClientRects()).find(q=>q.width>0.5&&q.height>0.5);
+        if(r&&rectsOverlap(r,target)){
+          const offset=item.start+i-item.from;
+          if(firstOffset===null)firstOffset=offset;
+          lastOffset=offset;
+          if(r.left<hitLeft)hitLeft=r.left;
+          if(r.right>hitRight)hitRight=r.right;
+        }
+      }
+      i+=step;
+    }
+  }
+  return firstOffset!==null&&lastOffset!==null?{firstOffset,lastOffset,hitLeft,hitRight}:null;
+}
+function coveredRange(source:TextIndex,target:{left:number;top:number;right:number;bottom:number}){
+  const direct=coveredRangeIn(source,target);
+  if(direct)return direct;
+  // Thin underlines/overlines or margin brackets can sit just outside text boxes.
+  const vPad=14,hPad=56;
+  return coveredRangeIn(source,{...target,top:target.top-vPad})
+    ?? coveredRangeIn(source,{...target,bottom:target.bottom+vPad})
+    ?? coveredRangeIn(source,{...target,left:target.left-hPad,right:target.right+hPad});
+}
+function spanBoundingBox(source:TextIndex,startOffset:number,endOffset:number,paper:HTMLElement,box:DOMRect){
+  const startSpan=spanAt(source,startOffset),endSpan=spanAt(source,endOffset);
+  const startGlyph=startSpan?glyph(startSpan,startOffset):null;
+  const endGlyph=endSpan?glyph(endSpan,endOffset):null;
+  if(!startGlyph||!endGlyph)return null;
+  const range=document.createRange();
+  range.setStart(startGlyph.range.startContainer,startGlyph.range.startOffset);
+  range.setEnd(endGlyph.range.endContainer,endGlyph.range.endOffset);
+  let leafRect:DOMRect|undefined;
+  if(paper.dataset.epubStride){
+    const index=Math.floor((startGlyph.x-box.left)*2/Number(paper.dataset.epubStride));
+    leafRect=paper.querySelector('[data-epub-leaf="'+index+'"]')?.getBoundingClientRect();
+  }
+  let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+  for(const r of Array.from(range.getClientRects())){
+    if(r.width<=0.5||r.height<=0.5)continue;
+    if(leafRect&&(r.right<=leafRect.left||r.left>=leafRect.right))continue;
+    if(r.left<left)left=r.left;
+    if(r.top<top)top=r.top;
+    if(r.right>right)right=r.right;
+    if(r.bottom>bottom)bottom=r.bottom;
+  }
+  if(!Number.isFinite(left))return null;
+  return {left,top,right,bottom,startUnit:startGlyph.unit,endUnit:endGlyph.unit,anchorX:startGlyph.x};
+}
 
 export function epubOffset(article:HTMLElement,marker:Range) {
   const source=sources.get(article);
@@ -114,10 +185,16 @@ export function epubGlyph(article:HTMLElement,offset:number){
   return span&&glyph(span,Math.max(span.start,offset));
 }
 
-export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:boolean,section:number,generation:number,annotations:PageAnnotation[],layoutSig?:string){
-  const indexes=useRef<TextIndex[]>([]),[revision,setRevision]=useState(0);
+export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:boolean,section:number,generation:number,annotations:PageAnnotation[],layoutSig?:string,requireAnchor=true){
+  const indexes=useRef<TextIndex[]>([]),indexedArticle=useRef<HTMLElement|null>(null),[revision,setRevision]=useState(0),[articleEpoch,setArticleEpoch]=useState(0);
   useLayoutEffect(()=>{
-    const paper=ref.current,article=paper?.querySelector<HTMLElement>(".ar-reader-article");
+    if(!enabled)return;
+    const current=ref.current?.querySelector<HTMLElement>(".ar-reader-article")??null;
+    if(current!==indexedArticle.current)setArticleEpoch(v=>v+1);
+  },[ref,enabled,layoutSig]);
+  useLayoutEffect(()=>{
+    const paper=ref.current,article=paper?.querySelector<HTMLElement>(".ar-reader-article")??null;
+    indexedArticle.current=article;
     if(!enabled||!paper||!article){indexes.current=[];return;}
     let alive=true,epoch=0;
     const invalidate=()=>{if(alive)setRevision(v=>v+1);};
@@ -139,22 +216,63 @@ export function useEpubInkGeometry(ref:RefObject<HTMLDivElement|null>,enabled:bo
     const resize=new ResizeObserver(invalidate);resize.observe(article);resize.observe(paper);
     article.addEventListener("load",invalidate,true);void document.fonts.ready.then(invalidate);
     return()=>{alive=false;indexes.current=[];resize.disconnect();changes.disconnect();article.removeEventListener("load",invalidate,true);};
-  },[ref,enabled,section,generation]);
-  function tryCapture(rect:CodableRect,points:P[]=corners(rect)):ReaderTextGeometryAnchor|undefined {
+  },[ref,enabled,section,generation,articleEpoch]);
+  function tryCapture(rect:CodableRect,points?:P[],fixedBox=false):ReaderTextGeometryAnchor|undefined {
     if(!enabled)return;
-    const source=indexes.current[0],box=surfaceRect(ref.current);
-    if(!source?.spans.length||!box)return;
-    const point=points[0]??rect;
+    const paper=ref.current,source=indexes.current[0],box=surfaceRect(paper);
+    if(!paper||!source?.spans.length||!box)return;
+    if(!fixedBox){
+      const rectClient={left:box.left+rect.x*box.width,top:box.top+rect.y*box.height,
+        right:box.left+(rect.x+rect.width)*box.width,bottom:box.top+(rect.y+rect.height)*box.height};
+      const covered=coveredRange(source,rectClient);
+      const spanBox=covered&&spanBoundingBox(source,covered.firstOffset,covered.lastOffset,paper,box);
+      if(covered&&spanBox){
+        const fullWidth=spanBox.right-covered.hitRight<=2*spanBox.endUnit&&covered.hitLeft-spanBox.left<=2*spanBox.startUnit;
+        const startAnchor:ReaderTextAnchorPoint={utf16Offset:covered.firstOffset,
+          dxInLineHeights:(rectClient.left-spanBox.left)/spanBox.startUnit,
+          dyInLineHeights:(rectClient.top-spanBox.top)/spanBox.startUnit};
+        const endAnchor:ReaderTextAnchorPoint={utf16Offset:covered.lastOffset,
+          dxInLineHeights:(rectClient.right-spanBox.right)/spanBox.endUnit,
+          dyInLineHeights:(rectClient.bottom-spanBox.bottom)/spanBox.endUnit};
+        const frameCorners=fullWidth?[startAnchor,endAnchor]:[startAnchor,endAnchor,{
+          utf16Offset:covered.firstOffset,
+          dxInLineHeights:(rectClient.right-rectClient.left)/spanBox.startUnit,
+          dyInLineHeights:0,
+        }];
+        if(points&&points.length>0){
+          const frameW=rectClient.right-rectClient.left,frameH=rectClient.bottom-rectClient.top;
+          const framePoints=points.map(p=>{
+            const cx=box.left+p.x*box.width,cy=box.top+p.y*box.height;
+            return {
+              utf16Offset:covered.firstOffset,
+              dxInLineHeights:frameW>1e-4?(cx-rectClient.left)/frameW:0.5,
+              dyInLineHeights:frameH>1e-4?(cy-rectClient.top)/frameH:0.5,
+            };
+          });
+          return {schemaVersion:1,sectionIndex:section,utf16Length:source.text.length,sourceTextDigest:source.digest,
+            points:framePoints,rectCorners:[frameCorners],pointSpace:"frame"};
+        }
+        return {schemaVersion:1,sectionIndex:section,utf16Length:source.text.length,sourceTextDigest:source.digest,
+          points:[startAnchor,endAnchor],rectCorners:[frameCorners]};
+      }
+    }
+    const pts=points??corners(rect);
+    const point=pts[0]??rect;
     const client=(p:P)=>({x:box.left+p.x*box.width,y:box.top+p.y*box.height});
     const base=nearest(source,client(point));if(!base)return;
     const anchor=(p:P)=>{const v=client(p);return {utf16Offset:base.offset,dxInLineHeights:(v.x-base.x)/base.unit,dyInLineHeights:(v.y-base.y)/base.unit};};
     return {schemaVersion:1,sectionIndex:section,utf16Length:source.text.length,sourceTextDigest:source.digest,
-      points:points.map(anchor),rectCorners:[corners(rect).map(anchor)]};
+      points:pts.map(anchor),rectCorners:[corners(rect).map(anchor)]};
   }
   function capture(mark:PageAnnotation):PageAnnotation {
     if(!enabled)return mark;
-    const textGeometryAnchor=tryCapture(mark.rect,mark.points);
-    if(!textGeometryAnchor)throw new Error("EPUB text geometry is not ready");
+    const fixedBox=mark.kind==="textbox";
+    const strokePoints=mark.kind==="rect"||mark.kind==="ellipse"||fixedBox?undefined:mark.points;
+    const textGeometryAnchor=tryCapture(mark.rect,strokePoints,fixedBox);
+    if(!textGeometryAnchor){
+      if(requireAnchor)throw new Error("EPUB text geometry is not ready");
+      return mark;
+    }
     return {...mark,textGeometryAnchor};
   }
   const [ink,setInk]=useState<PageAnnotation[]>([]);
@@ -189,10 +307,49 @@ export function projectEpubRegion(paper:HTMLElement,rect:CodableRect,anchor?:Rea
 
 export function projectEpubGeometry(paper:HTMLElement|null,a:ReaderTextGeometryAnchor,indexes?:TextIndex[]) {
   if(!paper||a.schemaVersion!==1||a.sectionIndex!==Number(paper.dataset.pageIndex)||!Array.isArray(a.points)||!Array.isArray(a.rectCorners))return null;
-  const article=paper.querySelector<HTMLElement>(".ar-epub-article");
+  const article=paper.querySelector<HTMLElement>(".ar-reader-article");
   const matches=(v:TextIndex)=>v.digest===a.sourceTextDigest&&v.text.length===a.utf16Length;
   const source=indexes?indexes.find(matches):article&&sources.get(article),box=surfaceRect(paper);
   if(!source||!matches(source)||!box)return null;
+  if(a.rectCorners.length===1&&(a.rectCorners[0].length===2||a.rectCorners[0].length===3)){
+    const [startAnchor,endAnchor,sizeAnchor]=a.rectCorners[0];
+    const validPoint=(pt:ReaderTextAnchorPoint|undefined)=>Boolean(pt&&Number.isSafeInteger(pt.utf16Offset)&&Number.isFinite(pt.dxInLineHeights)&&Number.isFinite(pt.dyInLineHeights));
+    if(validPoint(startAnchor)&&validPoint(endAnchor)&&(!sizeAnchor||validPoint(sizeAnchor))){
+      const spanBox=spanBoundingBox(source,startAnchor.utf16Offset,endAnchor.utf16Offset,paper,box);
+      if(spanBox){
+        let left=(spanBox.left+startAnchor.dxInLineHeights*spanBox.startUnit-box.left)/box.width;
+        let top=(spanBox.top+startAnchor.dyInLineHeights*spanBox.startUnit-box.top)/box.height;
+        let right=sizeAnchor
+          ? left+(sizeAnchor.dxInLineHeights*spanBox.startUnit)/box.width
+          : (spanBox.right+endAnchor.dxInLineHeights*spanBox.endUnit-box.left)/box.width;
+        let bottom=(spanBox.bottom+endAnchor.dyInLineHeights*spanBox.endUnit-box.top)/box.height;
+        if(paper.dataset.epubStride){
+          const index=Math.floor((spanBox.anchorX-box.left)*2/Number(paper.dataset.epubStride));
+          const leaf=spreadLeaf(paper,box,index);
+          if(leaf){
+            left=Math.max(leaf.x,Math.min(leaf.x+leaf.width,left));
+            right=Math.max(leaf.x,Math.min(leaf.x+leaf.width,right));
+          }
+        }else{
+          left=Math.max(0,Math.min(1,left));
+          right=Math.max(0,Math.min(1,right));
+        }
+        if(right<left){const mid=(left+right)/2;left=mid;right=mid;}
+        if(bottom<top){const mid=(top+bottom)/2;top=mid;bottom=mid;}
+        const rect:CodableRect={x:left,y:top,width:right-left,height:bottom-top,isNormalized:true};
+        if(a.pointSpace==="frame"&&a.points.length>0){
+          const mapped:P[]=[];
+          for(const pt of a.points){
+            if(!Number.isFinite(pt?.dxInLineHeights)||!Number.isFinite(pt?.dyInLineHeights))return null;
+            mapped.push({x:rect.x+pt.dxInLineHeights*rect.width,y:rect.y+pt.dyInLineHeights*rect.height});
+          }
+          return {rect,points:mapped};
+        }
+        return {rect,points:[{x:rect.x,y:rect.y},{x:rect.x+rect.width,y:rect.y+rect.height}]};
+      }
+    }
+    return null;
+  }
   const cache=new Map<number,ReturnType<typeof glyph>>();
   function unroll(p:ReaderTextAnchorPoint):P|null{
     if(!source||!box||!Number.isSafeInteger(p?.utf16Offset)||!Number.isFinite(p.dxInLineHeights)||!Number.isFinite(p.dyInLineHeights))return null;

@@ -201,7 +201,7 @@ export function ReaderSheet({continuous,activePage,onExpand,focus,rowsGeneration
         const deadline=performance.now()+8000;
         while(!destinationReady(sheet)||(port&&!sourceWindowReady(port,props.index)))await readerFrame(pending.signal,deadline);
       }
-      if(focus?.inkId&&props.doc.format==="epub"){
+      if(focus?.inkId&&(props.doc.format==="epub"||props.doc.format==="markdown")){
         // A newly mounted chapter resolves anchored ink after its text digest is ready.
         const deadline=performance.now()+1500;
         while(!sheet.querySelector('[data-reader-pulse="'+nonce+'"]'))await readerFrame(pending.signal,deadline);
