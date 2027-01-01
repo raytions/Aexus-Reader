@@ -20,6 +20,7 @@ import { ShortcutsModal } from "./components/common/ShortcutsModal";
 import { AppUpdateModal } from "./components/common/AppUpdatePanel";
 import { PreferencesModal } from "./components/common/ThemePopover";
 import { AppContextMenuHost } from "./components/common/AppContextMenu";
+import { AppConfirmHost } from "./components/common/AppConfirmHost";
 import { installWindowDragRegion } from "./utils/windowDragRegion";
 
 const workspaceLoaders = {
@@ -255,7 +256,7 @@ function ReaderApp() {
         <p>{problem}</p>
         <button type="button" className="pill-btn primary" onClick={retry}>{t("重试", "Retry")}</button>
         {ready && <button type="button" className="pill-btn" onClick={() => useAexusStore.getState().setRoute({kind:"library",section:"documents"})}>{t("返回资料库", "Back to library")}</button>}
-      </> : <progress aria-label={t("正在载入", "Loading")} />}
+      </> : <div className="ax-progress-track" style={{ width: 132 }} role="progressbar" aria-label={t("正在载入", "Loading")}><div className="ax-progress-bar is-indeterminate" /></div>}
     </main> : <>
       {route.kind === "library" && <LibraryWorkspace />}
       {route.kind === "document" && DocumentWorkspace && <DocumentWorkspace documentId={route.documentId} initialPage={route.initialPage} />}
@@ -272,6 +273,7 @@ function ReaderApp() {
       <AppUpdateModal />
     </>}
     <AppContextMenuHost />
+    <AppConfirmHost />
     <Toast />
   </div>;
 }

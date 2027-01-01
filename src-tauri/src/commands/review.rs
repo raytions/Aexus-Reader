@@ -52,11 +52,6 @@ pub async fn list_library_review_summaries(
 }
 
 #[tauri::command]
-pub async fn reset_review_deck(state: State<'_, AppState>, study_set_id: String, deck_name: String) -> CmdResult<usize> {
-    db_work(state, move |db| db.reset_review_progress(Some(&study_set_id), Some(&deck_name), None).map_err(map_err)).await
-}
-
-#[tauri::command]
 pub async fn delete_review_deck(
     state: State<'_, AppState>, study_set_id: String, deck_name: String, expected_ids: Vec<String>,
 ) -> CmdResult<usize> {
@@ -121,14 +116,6 @@ pub async fn undo_flashcard_rating(state: State<'_, AppState>, review_log_id: St
 }
 
 #[tauri::command]
-pub async fn update_flashcard(state: State<'_, AppState>, card: Flashcard) -> CmdResult<Flashcard> {
-    db_work(state, move |db| {
-        db.upsert_flashcard(&card).map_err(map_err)?;
-        Ok(card)
-    }).await
-}
-
-#[tauri::command]
 pub async fn list_review_logs(
     state: State<'_, AppState>,
     study_set_id: Option<String>,
@@ -157,4 +144,41 @@ pub async fn get_review_stats(
         let (cards, logs) = db.review_stats_snapshot(study_set_id.as_deref()).map_err(map_err)?;
         Ok(compute_review_stats(&cards, &logs, now_millis()))
     }).await
+}
+
+#[tauri::command]
+pub async fn add_mindmap_nodes_to_review(
+    state: State<'_, AppState>,
+    request: aexus_core::db::MindMapReviewAddRequest,
+) -> CmdResult<aexus_core::db::MindMapReviewAddResult> {
+    db_work(state, move |db| {
+        db.add_mindmap_nodes_to_review(&request).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_mindmap_nodes_from_review(
+    state: State<'_, AppState>,
+    request: aexus_core::db::MindMapReviewRemoveRequest,
+) -> CmdResult<aexus_core::db::MindMapReviewRemoveResult> {
+    db_work(state, move |db| {
+        db.remove_mindmap_nodes_from_review(&request)
+            .map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_study_review_membership(
+    state: State<'_, AppState>,
+    study_set_id: String,
+    now_ms: Option<f64>,
+) -> CmdResult<aexus_core::db::StudyReviewMembership> {
+    let now = now_ms.filter(|v| v.is_finite());
+    db_work(state, move |db| {
+        db.get_study_review_membership(&study_set_id, now)
+            .map_err(map_err)
+    })
+    .await
 }

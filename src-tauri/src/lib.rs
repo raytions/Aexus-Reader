@@ -19,7 +19,6 @@ mod window_chrome_layout;
 mod presentation;
 mod menu_context;
 mod native_menu;
-mod native_context_menu;
 mod native_file_drag;
 mod open_file;
 #[cfg(any(target_os = "windows", test))]
@@ -44,7 +43,6 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
     let hidden = mode.hidden;
     let handler: Box<dyn Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
             menu_context::set_menu_context,
-            native_context_menu::popup_native_context_menu,
             native_file_drag::start_native_file_drag,
             open_file::take_pending_open_files,
             open_file::open_external_document,
@@ -96,7 +94,6 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::review::set_flashcard_due_date,
             commands::review::schedule_review_deck_due_today,
             commands::review::list_library_review_summaries,
-            commands::review::reset_review_deck,
             commands::review::delete_review_deck,
             commands::mindmap::encode_mindmap_file,
             commands::library::patch_document_progress,
@@ -111,14 +108,13 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study::update_study_set,
             commands::study::delete_study_set,
             commands::study::append_study_topic_comment,
-            commands::reader::render_pdf_page,
             commands::reader::render_pdf_page_bytes,
             commands::reader::get_pdf_page_text,
             commands::reader::get_pdf_pages_text_batch,
             commands::reader::get_epub_asset_bytes,
             commands::reader::get_pdf_text_spans,
+            commands::reader::get_pdf_page_links,
             commands::reader::get_document_search_index,
-            commands::reader::get_source_toc,
             commands::reader::get_effective_toc,
             commands::reader::insert_toc_item,
             commands::reader::reset_toc,
@@ -138,6 +134,10 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::reader::get_epub_content,
             commands::reader::get_markdown_content,
             commands::reader::save_markdown_content,
+            commands::reader::list_ocr_languages,
+            commands::reader::get_document_ocr_status,
+            commands::reader::start_document_ocr,
+            commands::reader::cancel_document_ocr,
             commands::reader::index_ocr_page,
             commands::reader::run_ocr_on_region,
             commands::excerpts::list_excerpts,
@@ -156,11 +156,8 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::excerpts::list_extended_notes,
             commands::excerpts::save_extended_note,
             commands::excerpts::delete_extended_note,
-            commands::reader::create_virtual_pdf,
             commands::mindmap::resolve_card_owner,
             commands::mindmap::get_study_workbook,
-            commands::mindmap::save_study_workbook,
-            commands::mindmap::save_study_workbook_canonical,
             commands::study_history::open_study_history,
             commands::study_history::close_study_history,
             commands::study_history::save_study_workbook_recorded,
@@ -168,6 +165,8 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::study_history::append_study_topic_comment_recorded,
             commands::study_history::create_excerpt_recorded,
             commands::study_history::attach_excerpt_to_map_recorded,
+            commands::study_history::update_excerpt_recorded,
+            commands::study_history::merge_excerpt_into_topic_recorded,
             commands::mindmap::compute_mindmap_layout,
             commands::mindmap::get_skeleton_previews,
             commands::inspector_colors::inspector_automatic_colors,
@@ -188,7 +187,6 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             workspace_actions::organizer::prepare_organizer_source,
             workspace_actions::organizer::close_organizer_source,
             workspace_actions::organizer::apply_organizer_batch,
-            workspace_actions::set_study_graph_layout,
             workspace_actions::make_mindmap_showcase,
             workspace_actions::get_review_ui_state,
             workspace_actions::queue_snapshot_review_state,
@@ -205,13 +203,14 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             workspace_actions::export_study_outline_configured,
             workspace_actions::create_workbook_file,
             workspace_actions::create_workbook_replay_json,
-            workspace_actions::create_outline_json,
             workspace_actions::create_workbook_archive,
             commands::review::list_flashcards,
             commands::review::sync_study_flashcards,
+            commands::review::add_mindmap_nodes_to_review,
+            commands::review::remove_mindmap_nodes_from_review,
+            commands::review::get_study_review_membership,
             commands::review::preview_flashcard_ratings,
             commands::review::rate_flashcard,
-            commands::review::update_flashcard,
             commands::review::get_review_stats,
             commands::library::list_library_categories,
             commands::library::create_library_category,
@@ -233,27 +232,22 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
             commands::backup::preview_active_restore,
             commands::backup::apply_active_restore,
             commands::backup::open_restored_library,
-            commands::archive::inspect_backup,
-            commands::archive::restore_backup,
             commands::archive::list_backups,
-            commands::archive::get_backup_schedule,
             commands::archive::save_backup_schedule,
             commands::archive::export_study_file,
-            commands::archive::import_package_file,
             commands::archive::import_notebook_file,
             commands::archive::export_notebook_file,
             commands::archive::export_document_pdf,
             commands::settings::get_setting,
             commands::settings::set_setting,
-            commands::settings::list_settings,
             commands::reader::read_media_bytes,
-            commands::reader::read_media_base64,
             commands::reader::save_note_image,
+            get_window_fullscreen,
         ]);
     builder.manage(mode).manage(menu_context::MenuContext::default())
-        .manage(native_context_menu::NativeContextMenuState::default())
         .manage(commands::toc_edit::TocEditSessions::default())
         .manage(commands::backup::RestoredLibrary::default())
+        .manage(Arc::new(commands::reader::OcrJobRegistry::default()))
         .manage(fold_export::FoldExportJobs::default())
         .manage(system_accent::SystemAccentObservers::default())
         .manage(presentation::ControlListener::default())
@@ -265,11 +259,24 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
                 research::close_all(webview.app_handle());
             }
         })
-        .on_window_event(|window, event| {
-            fold_export::on_window_event(window, event);
-            system_accent::on_window_event(window, event);
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                research::close_all(window.app_handle());
+        .on_window_event({
+            let last_fullscreen = std::sync::atomic::AtomicBool::new(false);
+            move |window, event| {
+                fold_export::on_window_event(window, event);
+                system_accent::on_window_event(window, event);
+                if window.label() == "main" {
+                    if matches!(event, tauri::WindowEvent::Resized(_)) {
+                        if let Ok(active) = window.is_fullscreen() {
+                            let prev = last_fullscreen
+                                .swap(active, std::sync::atomic::Ordering::SeqCst);
+                            if prev != active {
+                                let _ = window.emit("aexus://window-fullscreen", active);
+                            }
+                        }
+                    } else if matches!(event, tauri::WindowEvent::Destroyed) {
+                        research::close_all(window.app_handle());
+                    }
+                }
             }
         })
         .invoke_handler(move |invoke| {
@@ -286,6 +293,11 @@ fn register_routed_commands<R: tauri::Runtime>(builder: tauri::Builder<R>, mode:
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[tauri::command]
+fn get_window_fullscreen<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+}
+
 pub fn run() {
     match run_desktop() {
         Ok(0) => {}
@@ -448,8 +460,16 @@ fn run_desktop() -> anyhow::Result<i32> {
             if let Some(jobs) = handle.try_state::<fold_export::FoldExportJobs>() {
                 jobs.cancel_all();
             }
+            if let Some(ocr_jobs) = handle.try_state::<Arc<commands::reader::OcrJobRegistry>>() {
+                ocr_jobs.cancel_all();
+            }
             if let Some(host) = handle.try_state::<Arc<aexus_core::presentation::PresentationHost>>() {
                 host.begin_shutdown();
+            }
+            if let Some(state) = handle.try_state::<AppState>() {
+                let _ = state
+                    .db
+                    .with_conn(|conn| Ok(conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?));
             }
         }
     });
@@ -523,11 +543,6 @@ fn routed_builder(
         })
         .on_menu_event(|app, event| {
             let id: &str = event.id().as_ref();
-            if let Some(ctx_state) = app.try_state::<native_context_menu::NativeContextMenuState>() {
-                if ctx_state.try_handle_menu_event(id) {
-                    return;
-                }
-            }
             // The predefined macOS Quit action bypasses WebView close handlers.
             if id == "app.quit" && !app.state::<menu_context::MenuContext>().is_workbook() {
                 if let Some(window) = app.get_webview_window("main") {

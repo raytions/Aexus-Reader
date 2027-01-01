@@ -1,5 +1,5 @@
 import { useReaderPopover } from "../common/useReaderPopover";
-import { ChevronDown, Code2 } from "lucide-react";
+import { ChevronDown, Code2, StickyNote } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { ReaderGlyph, type ReaderGlyphKind } from "../common/ReaderGlyph";
@@ -92,7 +92,7 @@ export function DocumentToolbar({format,actions,tool,onTool,appearance,onAppeara
           ...readerMenuTools.filter(([id])=>supported.includes(id)).map(([id,icon,zh,en])=>({
             id,icon,title:t(zh,en),selected:tool===id,onClick:()=>onTool(id),
           })),
-          ...(format==="pdf"?[{id:"hand-double-click-note",title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
+          ...(format==="pdf"?[{id:"hand-double-click-note",icon:<StickyNote size={15}/>,title:t("手形双击插入扩展笔记","Double-click with hand to add a note"),toggle:true,selected:handNote,
             onClick:()=>void setSetting("reader.hand-double-click-note",String(!handNote)).catch(error=>showToast(String(error)))}]:[]),
         ],
       }]}/>}

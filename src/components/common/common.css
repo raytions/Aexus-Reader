@@ -158,7 +158,7 @@
 .ax-settings-lang{width:172px;flex:none}
 .ax-settings-algo{width:204px;flex:none}
 .ax-font-row{display:flex;flex-direction:column;gap:5px}
-.ax-font-select{width:204px;height:26px;flex:none;font-size:12px}
+.ax-font-select{width:204px;flex:none}
 .ax-font-custom{display:flex;align-items:center;gap:6px;padding:0 6px}
 .ax-font-custom input{flex:1;min-width:0;height:26px;padding:0 8px;border:.5px solid var(--divider);border-radius:5px;background:var(--subtle-surface);font-size:12px}
 .ax-dialog .ax-font-custom button{height:26px;padding:0 10px;font-size:11.5px;font-weight:500;background:var(--subtle-surface);border:.5px solid var(--divider)}

@@ -350,6 +350,16 @@ fn resolve_group_linked_node_id(
 }
 
 pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>, stamp: Option<f64>) -> Result<Excerpt> {
+    edit_with_book(conn, next, expected, stamp, None)
+}
+
+pub(super) fn edit_with_book(
+    conn: &Connection,
+    next: &Excerpt,
+    expected: Option<&Excerpt>,
+    stamp: Option<f64>,
+    recorded_book: Option<&mut aexus_mind::Workbook>,
+) -> Result<Excerpt> {
     let raw: String = conn.query_row("SELECT payload_json FROM excerpts WHERE id=?1", [&next.id], |r| r.get(0))?;
     let old: Excerpt = serde_json::from_str(&raw)?;
     anyhow::ensure!(expected.is_none_or(|prior| prior == &old) && stamp.is_none_or(|time| time == old.updated_at), "摘录已被其他操作修改，请刷新后重试");
@@ -380,8 +390,19 @@ pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>
             params![next.color_index, next.study_set_id, group_json, linked_node_id],
         )?;
     }
-    if let (Some(tid), Some((rev, mut wb))) = (linked_node_id.as_deref(), read_workbook(conn,&next.study_set_id)?) {
-        let target = wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid));
+    if let Some(tid) = linked_node_id.as_deref() {
+        let mut standalone = if recorded_book.is_none() {
+            read_workbook(conn, &next.study_set_id)?
+        } else {
+            None
+        };
+        let target = if let Some(wb) = recorded_book {
+            wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid))
+        } else if let Some((_, wb)) = standalone.as_mut() {
+            wb.sheets.iter_mut().find_map(|sheet| sheet.find_mut(tid))
+        } else {
+            None
+        };
         if let Some(topic) = target {
             let mut changed = false;
             if old.color_index != next.color_index {
@@ -430,11 +451,44 @@ pub(super) fn edit(conn: &Connection, next: &Excerpt, expected: Option<&Excerpt>
                     changed = true;
                 }
             }
-            if changed { write_workbook(conn,&next.study_set_id,&wb,Some(rev))?; }
+            if changed {
+                if let Some((rev, wb)) = standalone {
+                    write_workbook(conn, &next.study_set_id, &wb, Some(rev))?;
+                }
+            }
         }
     }
     write_excerpt(conn,&next)?;
     Ok(next)
+}
+
+pub(super) fn batch_update_color(
+    conn: &Connection,
+    excerpt_ids: &[String],
+    color_index: i32,
+) -> Result<usize> {
+    anyhow::ensure!((0..16).contains(&color_index), "摘录颜色超出范围");
+    let mut seen = std::collections::HashSet::new();
+    let mut updated = 0usize;
+    for id in excerpt_ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
+            continue;
+        }
+        let raw: Option<String> = conn
+            .query_row("SELECT payload_json FROM excerpts WHERE id=?1", [trimmed], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else { continue; };
+        let old: Excerpt = serde_json::from_str(&raw)?;
+        if old.color_index == color_index {
+            continue;
+        }
+        let mut next = old.clone();
+        next.color_index = color_index;
+        edit(conn, &next, Some(&old), None)?;
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -1054,6 +1108,50 @@ mod tests {
             assert_eq!((before, after), (5, 5));
             Ok(())
         })?;
+        Ok(())
+    }
+
+    #[test]
+    fn batch_update_excerpts_color_syncs_multiple_excerpts_topics_and_flashcards_atomically() -> Result<()> {
+        let db = AexusDatabase::open_in_memory()?;
+        let study = StudySet::new("BatchColor", vec!["doc1".into()]);
+        let mut root = Topic::new("Root");
+        let mut t1 = Topic::new("T1");
+        let mut t2 = Topic::new("T2");
+        let mut ex1 = Excerpt::new(&study.id, "doc1", 0, "first", 1);
+        let mut ex2 = Excerpt::new(&study.id, "doc1", 1, "second", 2);
+        ex1.linked_node_id = Some(t1.id.clone());
+        ex2.linked_node_id = Some(t2.id.clone());
+        t1.set_source_metadata(Some(&ex1.id), Some("doc1"), Some(0), Some(1));
+        t2.set_source_metadata(Some(&ex2.id), Some("doc1"), Some(1), Some(2));
+        let t1_id = t1.id.clone();
+        let t2_id = t2.id.clone();
+        root.children.extend([t1, t2]);
+        db.create_study_with_workbook(&study, &Workbook::single_sheet(Sheet::new("Main", root)))?;
+        db.upsert_excerpt(&ex1)?;
+        db.upsert_excerpt(&ex2)?;
+
+        let mut card = Flashcard::new(&study.id, "Deck", "F", "Q", "A");
+        card.source_excerpt_id = Some(ex2.id.clone());
+        card.color_index = 2;
+        db.upsert_flashcard(&card)?;
+
+        let count = db.batch_update_excerpts_color(
+            &[ex1.id.clone(), ex2.id.clone(), ex1.id.clone(), "missing".into()],
+            7,
+        )?;
+        assert_eq!(count, 2);
+        assert_eq!(db.get_excerpt(&ex1.id)?.context("ex1")?.color_index, 7);
+        assert_eq!(db.get_excerpt(&ex2.id)?.context("ex2")?.color_index, 7);
+        assert_eq!(db.get_flashcard(&card.id)?.context("card")?.color_index, 7);
+        let palette = crate::tokens::highlight_palette();
+        let (_, wb) = db.get_study_workbook(&study.id)?.context("wb")?;
+        for tid in [&t1_id, &t2_id] {
+            let topic = wb.sheets[0].find(tid).context("topic")?;
+            assert_eq!(topic.style.fill.as_deref(), Some(palette[7].card_header));
+            assert_eq!(topic.style.border.as_deref(), Some(palette[7].branch_wire));
+        }
+        assert!(db.batch_update_excerpts_color(&[ex1.id.clone()], 99).is_err());
         Ok(())
     }
 }

@@ -2,9 +2,10 @@ import { canLeaveReader, leaveNotebookFor, useNotebookSession } from "../../stor
 import { flushReaderPositions } from "./readerPersistence";
 import { focusReaderViewport } from "./readerPaging";
 import { ReaderImmersiveChrome } from "./ReaderImmersiveChrome";
+import { useTopEdgeAutoHide, useWindowFullscreen } from "./useFullscreenAutoHide";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { BookOpen, FileDown, History, Network, Plus } from "lucide-react";
+import { BookOpen, FileDown, Hash, History, Network, Plus } from "lucide-react";
 import { open as openFiles } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api/tauri";
 import { handleNativeDocumentPointerDown, wasNativeDragClickSuppressed } from "../../store/nativeFileDrag";
@@ -28,6 +29,7 @@ import { DocumentAttachSheet } from "./DocumentAttachSheet";
 import { DocumentPdfExport } from "./DocumentPdfExport";
 import { DocumentBrowser } from "./DocumentBrowser";
 import { DocumentTabContent, DocumentTabCloseGlyph } from "./DocumentTabContent";
+import { AxSelect } from "../common/AxSelect";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import "./DocumentWorkspace.css";
 
@@ -46,8 +48,11 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
   const openIds = useStandaloneReaderTabs();
   const sidebar = useAexusStore(s => (s.settings["reader.library-visible"] ?? s.settings["reader.library_visible"]) === "true");
   const immersive = useAexusStore(s => s.settings["reader.immersive"] === "true");
+  const headlessHost = useAexusStore(s => s.headlessHost);
+  const windowFullscreen = useWindowFullscreen();
   const [immersiveDockVisible,setImmersiveDockVisible]=useState(true);
-  useEffect(()=>{if(immersive)setImmersiveDockVisible(true);},[immersive]);
+  const [immersiveTopVisible,setImmersiveTopVisible]=useState(true);
+  useEffect(()=>{if(immersive){setImmersiveDockVisible(true);setImmersiveTopVisible(headlessHost || doc?.format !== "pdf");}},[immersive,headlessHost,doc?.format]);
   const tabsPreference = useAexusStore(s => (s.settings["reader.shows-tabs"] ?? s.settings["reader.shows_tabs"]) !== "false");
   const research = useAexusStore(s => (s.settings["reader.inspector-visible"] ?? s.settings["reader.inspector_visible"]) === "true");
   const [researchRequest,setResearchRequest] = useState<{id:string;text:string} | null>(null);
@@ -232,13 +237,13 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     if (!pageJumpOwner) return;
     if (pageJumpOwner!==documentId || surface) {setPageJumpOwner(null);return;}
     if (immersive) return;
-    const frame=requestAnimationFrame(()=>{
-      if (mountedDocument.current===pageJumpOwner && !document.querySelector("dialog[open]")) {
-        window.dispatchEvent(new CustomEvent("aexus-reader-jump",{detail:{documentID:pageJumpOwner}}));
+    const timer = window.setTimeout(() => {
+      if (mountedDocument.current === pageJumpOwner && !document.querySelector("dialog[open]")) {
+        window.dispatchEvent(new CustomEvent("aexus-reader-jump", { detail: { documentID: pageJumpOwner } }));
       }
       setPageJumpOwner(null);
-    });
-    return ()=>cancelAnimationFrame(frame);
+    }, 0);
+    return () => window.clearTimeout(timer);
   },[pageJumpOwner,documentId,surface,immersive]);
 
   const requestNavigator=useCallback(async()=>{
@@ -582,7 +587,15 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
     })}
   </div>;
   const browserProps = { docs, folders, current: documentId, openIds: visibleIds, importing, onOpen: openDoc, onCloseTab: closeTab, onImport: importFiles, translate: t };
-  return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
+  const fullscreenAutoHide = windowFullscreen && doc.format === "pdf" && !immersive && !organizer.expanded && !headlessHost;
+  const fullscreenChromeVisible = useTopEdgeAutoHide({
+    active: fullscreenAutoHide,
+    host: root,
+    pinned: surface !== null,
+    revealZonePx: 24,
+    holdZonePx: showTabs ? 116 : 84,
+  });
+  return <section ref={root} data-organizer-expanded={organizer.expanded} data-immersive={immersive} data-immersive-dock={immersiveDockVisible} data-immersive-top={immersiveTopVisible} data-fullscreen-autohide={fullscreenAutoHide ? "true" : undefined} data-fullscreen-chrome-visible={fullscreenAutoHide ? String(fullscreenChromeVisible) : undefined} data-research-enabled={research} data-active-document={documentId} data-open-reader-tabs={JSON.stringify(visibleIds)} className="doc-ws" aria-label={t("文档阅读器", "Document reader")}>
     {!immersive && <header className={"doc-ws-title" + (platform === "macos" ? " mac" : "")} data-tauri-drag-region>
       <div data-tauri-drag-region><button className="doc-icon" aria-pressed={sidebar} title={t("文档侧栏", "Document sidebar")} aria-label={t("文档侧栏", "Document sidebar")} onClick={() => setSidebar(!sidebar)}><ReaderGlyph kind="sidebar" size={18}/></button>
         <button className="doc-icon" aria-label={t("返回文档库", "Back to library")} title={t("返回文档库", "Back to library")} onClick={goHome}><ReaderGlyph kind="home" size={18}/></button>
@@ -611,7 +624,7 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
           onDocumentUpdated={() => { void refreshLibrary().catch(err => showToast(String(err))); }}
           headerCenter={showTabs ? tabStrip : undefined}
           immersiveToolbar={actions=><ReaderImmersiveChrome documents={openDocs} document={doc} actions={actions} tool={activeTool} supportedTools={supported}
-            appearanceOpen={surface==="appearance"} onTool={setTool} onHome={goHome} onExit={()=>setImmersive(false)} onOpen={openDoc} onAttach={()=>setSurface("attach")} onAppearance={()=>setSurface("appearance")} onDockVisible={setImmersiveDockVisible}/>}
+            appearanceOpen={surface==="appearance"} onTool={setTool} onHome={goHome} onExit={()=>setImmersive(false)} onOpen={openDoc} onAttach={()=>setSurface("attach")} onAppearance={()=>setSurface("appearance")} onDockVisible={setImmersiveDockVisible} onTopVisible={setImmersiveTopVisible}/>}
           directToolbar={actions=><DocumentToolbar format={doc.format} actions={actions} tool={activeTool} onTool={setTool}
             appearance={surface==="appearance"} onAppearance={()=>setSurface(current=>current==="appearance"?null:"appearance")}
             onImmersive={enterImmersive} research={research} captureSelection={captureSelection} onResearch={toggleResearch}/>}
@@ -619,13 +632,20 @@ export function DocumentWorkspace({ documentId, initialPage }: Props) {
             <button data-control-id="document.history" onClick={()=>{dismiss();void leave("versions");}}><History size={14}/>{t("历史版本…","Version history…")}</button>
             {!showTabs&&<button onClick={()=>{dismiss();setSurface("picker");}}><Plus size={14}/>{t("打开文档","Open document")}</button>}
             <label className="ar-setting-check"><input type="checkbox" checked={tabsPreference} onChange={e=>changeVisibility("reader.shows-tabs",e.target.checked)}/><span>{t("显示文档标签栏","Show document tabs")}</span></label>
-            {doc.format!=="media" && <button onClick={()=>{dismiss();void requestPageJump();}}>{t("跳转到页","Go to page")}</button>}
+            {doc.format!=="media" && (doc.virtualPDF?.pages.length ?? doc.pageCount) > 1 && <button onClick={()=>{dismiss();void requestPageJump();}}><Hash size={14}/>{t("跳转到页","Go to page")}</button>}
             {doc.format==="pdf" && <button onClick={()=>{dismiss();setSurface("pdf-export");}}><FileDown size={14}/>{t("导出 PDF","Export PDF")}</button>}
           </>}
-          headerRightExtra={<>{showTabs && <label className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
-            <ReaderGlyph kind="documentList" size={15}/><select value={documentId} onChange={e => openDoc(e.target.value)} aria-label={t("打开的标签列表", "Select an open tab")}>
-              {visibleIds.map(id => <option key={id} value={id}>{byId.get(id)?.title}</option>)}
-            </select></label>}
+          headerRightExtra={<>{showTabs && <span className="doc-ws-open-tabs" title={t("打开的标签列表", "Select an open tab")}>
+            <ReaderGlyph kind="documentList" size={15}/>
+            <AxSelect
+              size="sm"
+              className="doc-ws-open-tabs-select"
+              value={documentId}
+              aria-label={t("打开的标签列表", "Select an open tab")}
+              options={visibleIds.map(id => ({ value: id, label: byId.get(id)?.title ?? id }))}
+              onChange={openDoc}
+            />
+          </span>}
             <button className="doc-icon" {...organizer.createDrop} aria-label={t("打开文档", "Open document")} title={t("打开文档", "Open document")}
               onClick={() => setSurface("picker")}><Plus size={17} /></button></>} />
         {surface === "appearance" && <div ref={menu} className="doc-ws-pop"><ThemePopover anchor="right" onClose={() => setSurface(null)} reading={{documentId:doc.id, colorIndex:color, onColor:setColor, continuousPdfSpread:true, markdownPaging:true}} /></div>}

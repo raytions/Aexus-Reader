@@ -13,10 +13,10 @@ import { desktopCommand, hasInputFocus } from "../../store/desktopCommands";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ReaderComparisonContext } from "./readerComparison";
 import { CommonDialog } from "../common/CommonDialog";
-import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { confirmAction } from "../../api/confirmAction";
 import type { ReactNode } from "react";
-import { Bookmark, BookOpen, FileText, Layers, List, X } from "lucide-react";
+import { Bookmark, BookOpen, ExternalLink, FilePlus2, FileText, FolderKanban, Layers, List, ScanText, X } from "lucide-react";
 import { api } from "../../api/tauri";
 import { invalidateEpubAssetCache } from "../../api/epubAssetCache";
 import { acquirePdfTileUrl } from "../../api/pdfRaster";
@@ -68,7 +68,12 @@ import { ReaderPDFFoldEdges, type ReaderFoldEdgeEdit } from "./ReaderPDFFoldEdge
 import { clearReaderTextSelection, useReaderSelection, type ReaderSelectionToken } from "./readerSelection";
 import { ReaderArticle } from "./ReaderArticle";
 import { MarkdownSourceEditor, useMarkdownSourceEditor } from "./MarkdownSourceEditor";
-import { ReaderFindBar } from "./ReaderFindBar";
+import { ReaderFindBar, seedReaderFindQuery } from "./ReaderFindBar";
+import { useReaderOcr } from "./useReaderOcr";
+import { ReaderOcrBanner } from "./ReaderOcrBanner";
+import { ReaderOcrPanel, ReaderOcrProgressPill } from "./ReaderOcrPanel";
+import { parseOcrLanguageSetting } from "./ocrTextCleanup";
+import { useReaderReviewBridge } from "./useReaderReviewBridge";
 import type { ExcerptDraft } from "./ReaderPage";
 import { editDocument,savePosition,waitForReaderWrites } from "./readerPersistence";
 import "./ReaderPane.css";
@@ -80,7 +85,7 @@ export interface DirectReaderActions {
   markdownSource:boolean; toggleMarkdownSource:()=>void;
   canUndoInk:boolean; canRedoInk:boolean; undoInk:()=>void; redoInk:()=>void; resetRecall:()=>void; setPenOpen:(open:boolean)=>void;
   toggleNavigator:()=>void; selectNavigatorTab:(index:number)=>void;
-  togglePen:()=>void; toggleDisplay:()=>void; openPageJump:()=>void; openFind:()=>void;
+  togglePen:()=>void; toggleDisplay:()=>void; openPageJump:()=>void; openFind:()=>void; toggleOcr?:()=>void;
 }
 interface Props {
   organizer?:ReaderOrganizerHost;
@@ -89,10 +94,10 @@ interface Props {
   initialPage?:number; jumpRequest?:{pageIndex:number;excerptId?:string;rects?:CodableRect[];mediaRange?:{startMs:number;endMs:number}|null;sourceDocumentId?:string;nonce:number}|null;
   committedExcerpts?:ReadonlyMap<string,Excerpt>;
   committedExcerptsReady?:boolean;
-  onExcerptChanged?:()=>void | Promise<void>;
+  onExcerptChanged?:(options?:{workbookSynced?:boolean})=>void | Promise<void>;
   onExcerptCreated?:(item:Excerpt,linkedTopicId?:string|null,ownsSelection?:()=>boolean,options?:{revealMap?:boolean})=>void | Promise<void>;
   onCaptureExcerpt?:typeof api.createExcerpt;
-  onAttachExcerpt?:typeof api.attachExcerptToMap;
+  onAttachExcerpt?:typeof api.attachExcerptToMap; onDeleteExcerpt?:(excerpt:Excerpt)=>Promise<boolean>;
   onToolChange?:(tool:ReaderToolMode)=>void;
   onSelectColor?:(index:number)=>void; onDocumentUpdated?:(doc:AexusDocument)=>void;
   onPageCommitted?:(documentId:string,page:number)=>void;
@@ -133,7 +138,7 @@ function groupByPage<T extends { pageIndex: number }>(rows: readonly T[]) {
   }
   return pages;
 }
-type Menu="display"|"pen"|"jump"|null;
+type Menu="display"|"pen"|"jump"|"ocr"|null;
 const bounded=(page:number,count:number)=>Math.max(0,Math.min(Math.max(0,count-1),Math.trunc(page)||0));
 
 function ReaderSession(props:Props){
@@ -150,6 +155,7 @@ function ReaderSession(props:Props){
   const pendingBox=useRef<{id:string;open:boolean}|null>(null);
   const [boxVersion,refreshBox]=useState(0);
   const [menu,setMenu]=useState<Menu>(null),[nav,setNav]=useState(false);
+  const ocr=useReaderOcr(doc,page),reviewBridge=useReaderReviewBridge(study,props.beforeCreateExcerpt);
   useReaderPopover(menu!==null,()=>setMenu(null));
   const [error,setError]=useState(""),[reload,setReload]=useState(0),[contentReady,setContentReady]=useState(doc.format==="pdf");
   const [navTab,setNavTab]=useState(0);
@@ -165,10 +171,10 @@ function ReaderSession(props:Props){
   const findOpener=useRef<HTMLElement|null>(null);
   const [contentGeneration,setContentGeneration]=useState(-1),[rowsGeneration,setRowsGeneration]=useState(-1);
   const reloadError=useRef<{generation:number;reason:unknown}|null>(null),reloading=useRef(false);
-  const persistedNote=useRef<PaperNote|null>(null);
+  const persistedNote=useRef<PaperNote|null>(null),noteFailed=useRef<string|null>(null);
   function openSavedNote(value:PaperNote,replace=false){
     if(!replace&&!canOpenEditor())return false;
-    persistedNote.current=value;setNote(value);return true;
+    persistedNote.current=value;noteFailed.current=null;setNote(value);return true;
   }
   function failRead(generation:number,reason:unknown){reloadError.current={generation,reason};report(reason);}
   const [epub,setEpub]=useState<ParsedEpub|null>(null),[source,setSource]=useState("");
@@ -181,7 +187,7 @@ function ReaderSession(props:Props){
     if(!study || !props.committedExcerpts || !props.committedExcerptsReady)return;
     const fresh=Array.from(props.committedExcerpts.values()).filter(row=>row.documentID===doc.id);
     setExcerpts(fresh);
-    setPick(current=>current && props.committedExcerpts!.has(current.id) ? current : null);
+    setPick(current=>current?props.committedExcerpts!.get(current.id)??null:null);
   },[study,doc.id,props.committedExcerpts,props.committedExcerptsReady]);
   const excerptsByPage = useMemo(() => groupByPage(excerpts), [excerpts]);
   const notesByPage = useMemo(() => groupByPage(notes), [notes]);
@@ -631,7 +637,7 @@ function ReaderSession(props:Props){
   },[boxVersion,menu]);
   useEffect(()=>{
     if(!menu||menu==="pen")return;
-    const close=(e:PointerEvent)=>{if(!(e.target as Element).closest(".ar-reader-pop,.ar-menu-trigger"))setMenu(null);};
+    const close=(e:PointerEvent)=>{if(!(e.target as Element).closest('.ar-reader-pop,.ar-menu-trigger,[data-control-id="reader.ocr.progressPill"],[data-control-id="reader.ocr.openPanel"]'))setMenu(null);};
     window.addEventListener("pointerdown",close,true);return()=>window.removeEventListener("pointerdown",close,true);
   },[menu]);
   const pendingContinuous=useRef<Array<()=>Promise<void>>>([]);
@@ -691,6 +697,9 @@ function ReaderSession(props:Props){
         if(owns&&(current===d||!current&&root.current?.dataset.committedPageIndex===String(d.page)))setActive(result.excerpt.id);
         const ownsSelection=()=>alive.current&&!signal?.aborted&&ownsPlacement();
         await props.onExcerptCreated?.(result.excerpt,result.linkedTopicId,focusCreated?ownsSelection:undefined,{revealMap:options.revealMap});
+        if(study&&result.linkedTopicId&&useAexusStore.getState().settings["study.auto-excerpt-as-title"]==="true"&&body){
+          await setExcerptCardTitle(study,result.linkedTopicId,body,props.beforeCreateExcerpt??studySession(study).flush,true,()=>alive.current).catch(report);
+        }
       }
       return result.excerpt;
   }
@@ -990,25 +999,25 @@ function ReaderSession(props:Props){
           if(args.autoAdd!==undefined&&!["true","false"].includes(args.autoAdd))throw new Error("Invalid autoAdd value");
           changed=await createFromDraft({page:p,text:quote,rects,kind:"text",textGeometryAnchor},idx,{autoAdd:args.autoAdd===undefined?undefined:args.autoAdd==="true",signal:req.signal});
         }else{
+          let recordedCmd=false;
           if(cmd==="delete"){
             if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented deletion");
-            check();await api.deleteExcerpt(saved.id);changed=saved;
+            check();recordedCmd=props.onDeleteExcerpt?await props.onDeleteExcerpt(saved):false;
+            if(!recordedCmd)await api.deleteExcerpt(saved.id);
+            changed=saved;
             if(ownsScope()){
+              if(recordedCmd)setHistoryOwner("map");
               const rows=await api.listExcerpts(study,doc.id);
-              if(ownsScope()){
-                setExcerpts(rows);
-                if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){clearExcerptSelection();}
-              }
+              if(ownsScope()){setExcerpts(rows);if(!req.signal?.aborted&&selectionOwner.isCurrent(token))clearExcerptSelection();}
             }
           }else{
             if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())throw new Error("Pending map edit prevented color update");
-            check();changed=await api.updateExcerpt({...saved,colorIndex:idx});
-            if(ownsScope()){
-              setExcerpts(xs=>xs.map(x=>x.id===changed.id?changed:x));
-              if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){setPick(changed);setActive(changed.id);}
-            }
+            check();const session=study?studySession(study):null;recordedCmd=Boolean(session?.hasActiveScope());
+            changed=recordedCmd&&session?await session.updateExcerpt({...saved,colorIndex:idx},saved):await api.updateExcerpt({...saved,colorIndex:idx});
+            if(ownsScope()){if(recordedCmd)setHistoryOwner("map");setExcerpts(xs=>xs.map(x=>x.id===changed.id?changed:x));
+              if(!req.signal?.aborted&&selectionOwner.isCurrent(token)){setPick(changed);setActive(changed.id);}}
           }
-          if(ownsScope())await props.onExcerptChanged?.();
+          if(ownsScope()&&!(cmd==="delete"&&recordedCmd))await props.onExcerptChanged?.(recordedCmd?{workbookSynced:true}:undefined);
         }
         const deadline=performance.now()+1200;
         for(;;){
@@ -1042,36 +1051,42 @@ function ReaderSession(props:Props){
       const original="id" in selected?selected:await createFromDraft(selected,color,{keepSelection:true,initialText:patch.text,selectionToken:token});
       if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;
       requireCurrentSelection(token);
-      const updated=await api.updateExcerpt({...original,...patch});
+      const session=study?studySession(study):null,recorded=Boolean(session?.hasActiveScope());
+      const updated=recorded&&session?await session.updateExcerpt({...original,...patch},original):await api.updateExcerpt({...original,...patch});
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
+      if(recorded){setHistoryOwner("map");if(document.activeElement===document.body)port.current?.focus({preventScroll:true});}
       setExcerpts(rows=>rows.map(row=>row.id===updated.id?updated:row));
       const current=selectionRef.current;
       if(selectionOwner.isCurrent(token)&&(current===selected||current&&"id" in current&&current.id===updated.id))setPick(updated);
       if(patch.clozeSpans?.length&&study)await api.syncStudyFlashcards(study);
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
-      await props.onExcerptChanged?.();saved=true;
+      await props.onExcerptChanged?.(recorded?{workbookSynced:true}:undefined);saved=true;
     });return saved;
   }
   function removeExcerpt(selected:Excerpt){
     void removeExcerpts([selected]);
   }
   async function removeExcerpts(items:Excerpt[]){
-    const ids=[...new Set(items.map(item=>item.id))];
-    if(!ids.length)return;
+    const unique=[...new Map(items.map(item=>[item.id,item])).values()];
+    if(!unique.length)return;
     const token=selectionOwner.capture();
     await exclusive(async()=>{
       if(props.beforeCreateExcerpt&&!await props.beforeCreateExcerpt())return;
       requireCurrentSelection(token);
       const deleted=new Set<string>();
-      for(const id of ids){
+      let anyRecorded=false,anyUnrecorded=false;
+      for(const item of unique){
         if(!alive.current||!selectionOwner.isScopeCurrent(token))break;
-        await api.deleteExcerpt(id);
-        deleted.add(id);
+        const recorded=props.onDeleteExcerpt?await props.onDeleteExcerpt(item):false;
+        if(!recorded)await api.deleteExcerpt(item.id);
+        if(recorded)anyRecorded=true;else anyUnrecorded=true;
+        deleted.add(item.id);
       }
       if(!deleted.size||!alive.current||!selectionOwner.isScopeCurrent(token))return;
+      if(anyRecorded){setHistoryOwner("map");port.current?.focus({preventScroll:true});}
       setExcerpts(rows=>rows.filter(row=>!deleted.has(row.id)));
       if(pick&&deleted.has(pick.id)&&selectionOwner.isCurrent(token))clearExcerptSelection();
-      await props.onExcerptChanged?.();
+      if(anyUnrecorded)await props.onExcerptChanged?.();
     });
   }
   function guardExcerptPending():boolean {
@@ -1082,7 +1097,6 @@ function ReaderSession(props:Props){
   function extendSelectedExcerpt(){
     if(!guardExcerptPending())return;
     const original=selectionRef.current;if(!original)return;
-    if(doc.format!=="pdf"){setPageMargin(value=>value==="none"?"right":"none");return;}
     const token=selectionOwner.capture();
     void exclusive(async()=>{
       requireCurrentSelection(token);
@@ -1090,6 +1104,7 @@ function ReaderSession(props:Props){
       requireCurrentSelection(token);
       const existing=notes.find(note=>note.sourceExcerptID===selected.id);
       if(existing)openSavedNote(existing);
+      else if(doc.format!=="pdf"){openNote(selected.pageIndex,.25,0,"margin",selected.id);}
       else {
         const paper=port.current?.querySelector<HTMLElement>('[data-reader-sheet="'+selected.pageIndex+'"] .ar-reader-page'),box=paper?.getBoundingClientRect();
         const width=Number(paper?.dataset.paperWidth)||612,height=box&&box.width?width*box.height/box.width:792;
@@ -1105,9 +1120,9 @@ function ReaderSession(props:Props){
     // A source jump owns storedFocus and its pulse independently of the current selection.
     clearReaderTextSelection(root.current);
   }
-  async function recognizeSelectedExcerpt():Promise<string|null> {
+  async function recognizeSelectedExcerpt():Promise<{text:string;confidence?:number;language?:string}|null> {
     const selected=selectionRef.current;if(!selected)return null;
-    let recognized:string|null=null;
+    let recognized:{text:string;confidence?:number;language?:string}|null=null;
     await exclusive(async()=>{
       const token=selectionOwner.begin();
       const owns=()=>alive.current&&selectionOwner.isCurrent(token)&&selectionRef.current===selected;
@@ -1116,10 +1131,10 @@ function ReaderSession(props:Props){
         const region=excerptRegion(selected,port.current);
         if(!region)throw new Error(t("请先选择可见的文字或图像区域","Select a visible text or image region first"));
         const {sourceId,sourcePage}=pdfPageSource(doc,excerptPage(selected));
-        const result=await api.runOcrOnRegion(sourceId,sourcePage,region);
+        const result=await api.runOcrOnRegion(sourceId,sourcePage,region,{languages:parseOcrLanguageSetting(ocr.selectedLanguage),mode:ocr.mode,joinParagraphs:ocr.mergeLines});
         if(!owns())return;
         if(!result.text.trim())throw new Error(t("所选区域没有识别出文字","No text was found in this region"));
-        recognized=result.text;
+        recognized={text:result.text,confidence:result.confidence,language:ocr.selectedLanguage};
       }catch(error){if(owns())throw error;}
     });
     return recognized;
@@ -1211,24 +1226,26 @@ function ReaderSession(props:Props){
         const current=selectionRef.current;
         return selectionOwner.isCurrent(token)&&(current===selected||!!current&&"id" in current&&current.id===saved.id);
       };
-      const refresh=async()=>{
+      const recordedMerge=session.hasActiveScope();
+      const refresh=async(workbookSynced=false)=>{
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         const rows=await api.listExcerpts(study,doc.id);
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         setExcerpts(rows);if(owns())setPick(rows.find(row=>row.id===saved.id)??null);
-        if(props.onExcerptChanged)await props.onExcerptChanged();
-        else if(!await session.load())throw new Error(session.snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
+        if(props.onExcerptChanged)await props.onExcerptChanged(workbookSynced?{workbookSynced:true}:undefined);
+        else if(!workbookSynced&&!await session.load())throw new Error(session.snapshot().error||t("未能刷新学习集脑图","Could not refresh the study mind map"));
       };
       requireCurrentSelection(token);
       try {
-        await api.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target,snapshot.revision);
+        if(recordedMerge){await session.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target);setHistoryOwner("map");}
+        else await api.mergeExcerptIntoTopic(saved.id,saved.updatedAt,target,snapshot.revision);
       } catch(reason) {
         if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
         try { await refresh(); }
         catch(reloadFailure) { throw new Error(String(reason)+"\n"+t("刷新失败：","Refresh failed: ")+String(reloadFailure)); }
         throw reason;
       }
-      await refresh();
+      await refresh(recordedMerge);
       if(!alive.current||!selectionOwner.isScopeCurrent(token))return;
       const updated=session.snapshot();
       // Virtual mirrors may return linkedNodeID=null; the transaction's target and fresh workbook own the association.
@@ -1255,6 +1272,10 @@ function ReaderSession(props:Props){
       if(!selectionOwner.isCurrent(token))return;
       clearExcerptSelection();await navigateSelectedTopic(node,selectionOwner.capture());
     });
+  }
+  function quickReviewSelectedExcerpt() {
+    if(!guardExcerptPending()||!study)return;
+    void exclusive(async()=>{const {node}=await ensureSelectedCard();await reviewBridge.addNodesToReview([node]);});
   }
   function editSelectedCard() {
     if(!guardExcerptPending())return;
@@ -1327,8 +1348,7 @@ function ReaderSession(props:Props){
     go(ex.pageIndex,true,true,"source");showSource(ex.pageIndex,ex.rects,performance.now(),ex.id,ex.mediaRange,ex.colorIndex);setPick(ex);setDraft(null);
   }
   async function confirmMarginAction(title:string,message:string,okLabel:string){
-    if(isTauri())return confirmDialog(message,{title,kind:"warning",okLabel,cancelLabel:t("取消","Cancel")});
-    return window.confirm(message);
+    return confirmAction({title,message,okLabel,cancelLabel:t("取消","Cancel")});
   }
   function deleteMarginNote(target:PdfExtendedNote){
     void exclusive(async()=>{
@@ -1345,8 +1365,9 @@ function ReaderSession(props:Props){
     void exclusive(async()=>{
       try{
         const saved=await api.saveExtendedNote({...target,updatedAt:Date.now()});
-        if(alive.current){setNotes(ns=>[...ns.filter(n=>n.id!==saved.id),saved]);setConflict(null);setNote(null);}
+        if(alive.current){noteFailed.current=null;setNotes(ns=>[...ns.filter(n=>n.id!==saved.id),saved]);setConflict(null);setNote(null);}
       }catch(error){
+        noteFailed.current=target.id;
         if(target.revision>0){
           const snapshots=await api.listExtendedNotes(study,doc.id);
           const latest=snapshots.find(n=>n.id===target.id);
@@ -1358,14 +1379,14 @@ function ReaderSession(props:Props){
   }
   function closeMarginNote(){
     if(!note)return;
-    if(editedNote && noteHasContent(note) && conflict?.id!==note.id){saveActiveNote(note);return;}
-    setConflict(null);setNote(null);
+    if(editedNote && noteHasContent(note) && conflict?.id!==note.id && noteFailed.current!==note.id){saveActiveNote(note);return;}
+    noteFailed.current=null;setConflict(null);setNote(null);
   }
   const inlineNoteEditor: InlineNoteEditorProps | undefined = note ? {
     busy,
     canDelete: notes.some(n => n.id === note.id),
     conflict,
-    onUpdate: edit => setNote(current => (current && current.id === note.id ? edit(current) : current)),
+    onUpdate: edit => { noteFailed.current = null; setNote(current => (current && current.id === note.id ? edit(current) : current)); },
     onSave: () => saveActiveNote(note),
     onClose: closeMarginNote,
     onDelete: () => deleteMarginNote(note),
@@ -1421,7 +1442,7 @@ function ReaderSession(props:Props){
       onDeleteExcerpt={removeExcerpt}
       onOpenCard={openLinkedCard}
       onRatio={(_,w)=>{if(p===page)setPaperWidth(w);}} activeExcerpt={showMarkdownSource?undefined:active} onPick={pickExisting} onDraft={acceptDraft} onTextbox={value=>{if(canOpenEditor())setTextbox(value);}} onInk={saveInk} onErase={erase}
-      onNote={openNote} onError={report} imageUrl={doc.format==="image"?source:undefined}
+      onNote={openNote} onNavigatePage={target=>go(target,true,true,"sheet")} onError={report} imageUrl={doc.format==="image"?source:undefined}
       focus={showMarkdownSource?undefined:(focus?.page===p?focus:undefined)} activePage={p===page||priority} continuous={continuous}
       onExpand={id=>folds.preview(id,false)}>
       {showMarkdownSource && isEditableMarkdown ? <MarkdownSourceEditor value={mdEditor.draft??source} savedValue={source} saving={savingMarkdown}
@@ -1429,7 +1450,7 @@ function ReaderSession(props:Props){
         onChange={mdEditor.setDraft} onSave={mdEditor.save} onRevert={mdEditor.revert} onClose={mdEditor.toggle}/>
       : (doc.format==="markdown"||doc.format==="epub") && <ReaderArticle documentId={doc.id} smartCrop={doc.format==="epub"&&doc.smartCropEnabled} source={doc.format==="markdown"?source:epub?.chapters[p]?.html||epub?.chapters[p]?.plainText||""}
         markdown={doc.format==="markdown"} plainText={isPlainTxt||showMarkdownSource} zoom={zoom} fontSize={textSize*zoom} lineHeight={leading}
-        family={family} fontFamily={showMarkdownSource?markdownTypography?.codeFontFamily:markdownTypography?.fontFamily} codeFontFamily={markdownTypography?.codeFontFamily} maxWidth={markdownTypography?.maxWidth} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} chapters={epub?.chapters} index={p} onNavigate={(to,id)=>{
+        family={family} fontFamily={showMarkdownSource?markdownTypography?.codeFontFamily:markdownTypography?.fontFamily} codeFontFamily={markdownTypography?.codeFontFamily} maxWidth={markdownTypography?.maxWidth} margin={margin} paragraphSpacing={paragraphSpacing} justified={justified} linksInteractive={!spacePan&&(toolMode==="selectText"||toolMode==="hand")} chapters={epub?.chapters} index={p} onError={report} onNavigate={(to,id)=>{
           if(to===p && id && doc.format==="markdown"){jumpToHeading(id);return;}
           go(to,true,true,"sheet",id);
         }}/>}
@@ -1490,9 +1511,8 @@ function ReaderSession(props:Props){
       event.preventDefault();event.stopPropagation();
       addSelectedExcerpt(true);
     }else if(event.shiftKey&&key==="o"&&["pdf","image"].includes(doc.format)){
-      if(!selected?.rects.length&&!props.onToolChange)return;
       event.preventDefault();event.stopPropagation();
-      if(selected?.rects.length)excerptActions.current?.recognize();else props.onToolChange?.("ocrBox");
+      if(selected?.rects.length)excerptActions.current?.recognize();else if(ocr.available)popup("ocr");else props.onToolChange?.("ocrBox");
     }else if(event.shiftKey&&key==="c"&&selected&&(directDocument||excerptContent(selected).trim())){
       event.preventDefault();event.stopPropagation();
       if(!directDocument) excerptActions.current?.cloze();
@@ -1502,9 +1522,10 @@ function ReaderSession(props:Props){
   };
   useEffect(()=>{
     const key=(event:KeyboardEvent)=>excerptKeyHandler.current(event);
-    window.addEventListener("keydown",key,true);
-    return()=>window.removeEventListener("keydown",key,true);
-  },[]);
+    const onFindQuery=(event:Event)=>{const d=(event as CustomEvent<{documentId?:string;query?:string}>).detail;if(d?.query&&(!d.documentId||d.documentId===doc.id)){seedReaderFindQuery(doc.id,d.query);setFindOpen(true);}};
+    window.addEventListener("keydown",key,true);window.addEventListener("aexus-reader-find-query",onFindQuery);
+    return()=>{window.removeEventListener("keydown",key,true);window.removeEventListener("aexus-reader-find-query",onFindQuery);};
+  },[doc.id]);
   function focusViewport(){port.current?.focus({preventScroll:true});}
   function closeDisplay(){
     setMenu(null);
@@ -1534,7 +1555,7 @@ function ReaderSession(props:Props){
     if(mod) {
       const redo=e.key.toLowerCase()==="z"&&e.shiftKey || platform!=="macos"&&!e.shiftKey&&e.key.toLowerCase()==="y";
       if(redo || (!e.shiftKey && e.key.toLowerCase()==="z")) {
-        e.preventDefault();
+        e.preventDefault();e.stopPropagation();
         if(!e.repeat)void desktopCommand(redo?"edit.redo":"edit.undo");
         return;
       }
@@ -1554,7 +1575,7 @@ function ReaderSession(props:Props){
       }else if(responders.some(element=>element.closest(anyEditable)))return;
       const surfaces=responders.map(element=>element.closest('dialog[open],[role="dialog"],[role="menu"],[role="listbox"]'));
       const ownsMenu=(surface:Element)=>menu==="display"&&surface.matches("div.ar-reader-settings")||
-        menu==="pen"&&surface.matches("[data-reader-pen-box]")||menu==="jump"&&surface.matches(".ar-jump");
+        menu==="pen"&&surface.matches("[data-reader-pen-box]")||menu==="jump"&&surface.matches(".ar-jump")||menu==="ocr"&&surface.matches("[data-reader-ocr-panel]");
       if(surfaces.some(surface=>surface&&!surface.matches(".ar-excerpt-hud")&&!ownsMenu(surface)))return;
       if(menu&&!surfaces.some(surface=>surface?.matches(".ar-excerpt-hud"))){e.preventDefault();e.stopPropagation();if(menu==="display")closeDisplay();else setMenu(null);return;}
       if(moreExcerpt||fullPalette){e.preventDefault();e.stopPropagation();setMoreExcerpt(false);setFullPalette(false);return;}
@@ -1591,7 +1612,7 @@ function ReaderSession(props:Props){
     resetRecall:()=>window.dispatchEvent(new CustomEvent("aexus-reader-recall-reset",{detail:{documentID:doc.id}})),setPenOpen:open=>setMenu(open?"pen":null),
     toggleNavigator:()=>requestNavigator(value=>!value),
     selectNavigatorTab:index=>requestNavigator(true,index),
-    togglePen:()=>popup("pen"),toggleDisplay:()=>popup("display"),openPageJump:()=>popup("jump"),openFind:()=>findActions.current.open(),
+    togglePen:()=>popup("pen"),toggleDisplay:()=>popup("display"),openPageJump:()=>popup("jump"),openFind:()=>findActions.current.open(),toggleOcr:ocr.available?()=>popup("ocr"):undefined,
   };
   const unsavedReaderEdit=Boolean(editedNote||excerptPending||navDirty||busy||inkHistory.pending||fold?.scope===foldScope||editedTextbox||clipStart!==null||markdownDirty||savingMarkdown);
   const pendingOutsideVirtual=unsavedReaderEdit||!!draft;
@@ -1606,7 +1627,7 @@ function ReaderSession(props:Props){
     }});
   const finder=nav && <ReaderNavigator onDirtyChange={setNavDirty} onDirtyBookmarkPage={handleDirtyBookmarkPage} onExpandOrganizer={props.immersive?undefined:surface.expand} removeExcerpt={removeExcerpt} removeExcerpts={removeExcerpts} openCard={openLinkedCard} doc={doc} standalone={directDocument} tab={navTab} setTab={setNavTab} toc={toc} tocBusy={busy} tocScope={tocScope} collapseScope={JSON.stringify([db,doc.id,props.role??"primary"])} tocEditing={tocEditing} tocChapters={tocChapters} tocImport={props.onImportTOC&&study?tocImport:undefined} onOpenTocDialog={props.onRequestTocImportDialog} foldControls={foldControls} page={page}
         excerpts={excerpts} ink={visibleInk} inkLayers={activeInkLayers} notes={notes} go={(p,frag)=>go(p,true,true,"sheet",frag)} pick={select} toggleBookmark={bookmarkAt} locateInk={locateInk} removeInk={inkHistory.removeMany} reorganize={organizePage} layers={layerControls}
-        editNote={editNote} addFold={()=>openFoldEditor()}
+        editNote={editNote} addFold={()=>openFoldEditor()} onAddExcerptsToReview={study?list=>void exclusive(()=>reviewBridge.addExcerptsToReview(list)):undefined}
         removeFold={removeFold}/>;
   return <EpubThumbnailSource value={epub}><section ref={root} data-organizer-expanded={surface.expanded} data-reader-format={doc.format} data-reader-role={props.role??"primary"} data-document-id={doc.id} data-reader-document-id={doc.id} data-reader-unsaved={unsavedReaderEdit||virtualDirty} data-reader-pending-edit={pendingOutsideVirtual||virtualDirty} data-reader-nonvirtual-pending={pendingOutsideVirtual}
     data-history-owner={historyOwner} data-undo-title={inkHistory.canUndo?t("撤销批注","Undo annotation"):""} data-redo-title={inkHistory.canRedo?t("重做批注","Redo annotation"):""}
@@ -1625,25 +1646,27 @@ function ReaderSession(props:Props){
     </header>}
     {!props.immersive && !surface.expanded && props.directToolbar?.(toolbarActions)}
     {props.immersive && props.immersiveToolbar?.(toolbarActions)}
+    {!props.immersive && ocr.scannedBannerVisible && <ReaderOcrBanner busy={ocr.busy} onScanCurrentPage={()=>void ocr.start(false)} onScanDocument={()=>void ocr.start(true)} onOpenPanel={()=>popup("ocr")} onDismiss={ocr.dismissScannedBanner}/>}
     {findOpen&&<ReaderFindBar doc={doc} epub={epub} source={source} generation={reload} port={port} onLocate={value=>go(value,true,true,"find")} onClose={()=>findActions.current.close()}/>}
     {menu==="display" && <div className="ar-reader-pop ar-reader-settings" role="dialog" aria-label={t("文档操作","Document actions")}>
       <div className="ar-pop-head"><strong>{t("文档操作","Document actions")}</strong><button onClick={()=>setMenu(null)} title={t("关闭","Close")}><X size={14}/></button></div>
       {props.directMoreItems?.(()=>setMenu(null))}
-        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
-        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}>{t("追加书页","Append pages")}</button>}
-        {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}>{t("重组书页","Organize pages")}</button>}
+        {ocr.available && <button type="button" data-control-id="reader.display.ocr" onClick={()=>setMenu("ocr")}><ScanText size={14}/>{t("离线 OCR 识别…","Offline OCR…")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"create"});}}><FolderKanban size={14}/>{t("组合虚拟 PDF","Assemble virtual PDF")}</button>}
+        {doc.format==="pdf" && <button onClick={()=>{setMenu(null);setVirtual({mode:"append"});}}><FilePlus2 size={14}/>{t("追加书页","Append pages")}</button>}
+        {doc.virtualPDF && <button onClick={()=>{setMenu(null);setVirtual({mode:"edit"});}}><FolderKanban size={14}/>{t("重组书页","Organize pages")}</button>}
         {doc.virtualPDF?.pages[page] && <button onClick={()=>{
           const ref=doc.virtualPDF!.pages[page];
           setMenu(null);
           void leaveNotebookFor({kind:"document",documentId:ref.documentID,initialPage:ref.pageIndex});
-        }}>{t("打开来源页","Open source page")}</button>}
+        }}><ExternalLink size={14}/>{t("打开来源页","Open source page")}</button>}
         <button onClick={bookmark}><Bookmark size={14}/>{doc.bookmarks.includes(page)?t("移除书签","Remove bookmark"):t("添加书签","Add bookmark")}</button>
         {doc.format!=="media" && !props.directToolbar && <button onClick={()=>setMenu("pen")}><Layers size={14}/>{t("画笔及图层","Pen and layers")}</button>}
     </div>}
     {menu==="pen" && <ReaderPenBox doc={doc} page={page} canUndo={inkHistory.canUndo} undo={()=>void inkHistory.undo()}
       tool={toolMode} tools={supportedReaderTools(doc.format)} color={color} onTool={props.onToolChange} onColor={props.onSelectColor}
       close={()=>setMenu(null)} layers={layerControls} studyRules={currentStudy} bindInk={!!props.getFocusedTopicId}
-      toggleRule={key=>saveStudyRule(latest=>({[key]:!latest[key]}))}/>}
+      toggleRule={key=>saveStudyRule(latest=>({[key]:!latest[key]}))} ocr={ocr} onOpenOcrPanel={ocr.available?()=>setMenu("ocr"):undefined}/>}
     {error && <div role="alert" className="ar-reader-error"><span>{error}</span><button onClick={()=>{setError("");setReload(n=>n+1);}}>{t("重试","Retry")}</button><button onClick={()=>setError("")} title={t("关闭","Close")}><X size={12}/></button></div>}
     {organizer?.tab && <ReaderOrganizerContent host={organizer} doc={doc} study={study} scope={tocScope}
       tab={organizer.tab} toc={toc} ink={ink} excerpts={excerpts} recalling={settings["excerpt.recall-mask"]==="true"}
@@ -1697,18 +1720,16 @@ function ReaderSession(props:Props){
       {note && doc.format !== "pdf" && <div className="ar-note-inline-overlay" role="dialog" aria-label={t("笔记空间","Note space")}>
         <NotePaper key={note.id} note={note} editor={inlineNoteEditor}/>
       </div>}
+      {menu==="ocr" && ocr.available && <ReaderOcrPanel ocr={ocr} page={page} onClose={()=>setMenu(null)}/>}
+      {ocr.available && <ReaderOcrProgressPill ocr={ocr}/>}
     </div>
     {!surface.expanded && (pick||draft) && <section ref={hud} className="ar-reader-pop ar-excerpt-hud" role="dialog" aria-label={t("摘录","Excerpt")}
-      style={{"--excerpt-width":pick?"418px":"385px"} as import("react").CSSProperties}
       onPointerDown={e=>{if((e.target as HTMLElement).closest("button"))e.preventDefault();}}>
       <ReaderExcerptActions ref={excerptActions} excerpt={pick} text={excerptContent(selectedExcerpt)} selectionOwner={selectionOwner}
         selectionKey={selectedExcerpt?JSON.stringify([excerptPage(selectedExcerpt),selectedExcerpt.kind,selectedExcerpt.rects,selectedExcerpt.mediaRange??null]):""} pdf={doc.format==="pdf"} direct={directDocument} color={pick?.colorIndex??color} busy={busy}
         fullPalette={fullPalette} more={moreExcerpt} onDismissMore={()=>setMoreExcerpt(false)} onPalette={()=>{setFullPalette(value=>!value);setMoreExcerpt(false);}} onMore={()=>{setMoreExcerpt(value=>!value);setFullPalette(false);}}
         onColor={index=>{
-          if(draft && excerptPendingRef.current){
-            toast(t("请先保存或关闭当前摘录评论/识别编辑","Save or close the current excerpt comment or OCR draft first"));
-            return;
-          }
+          if(draft && !guardExcerptPending())return;
           props.onSelectColor?.(index);
           if(draft)void commitDraft(draft,index);else void saveExcerptPatch({colorIndex:index});
         }}
@@ -1717,7 +1738,7 @@ function ReaderSession(props:Props){
         menu={{margin:pageMargin,setMargin:setPageMargin,merge:study?mergeSelectedExcerpt:undefined,title:titleFromSelectedExcerpt,
           fold:foldSelectedExcerpt,canFold:Boolean(selectedExcerpt?.rects.length),reorganize:reorganizeSelectedExcerpt,insertContents:insertExcerptContents,
           recognize:recognizeSelectedExcerpt,canRecognize:["pdf","image"].includes(doc.format)&&Boolean(selectedExcerpt?.rects.length),
-          applyText:applyRecognizedText,editCard:editSelectedCard,lookup:lookupSelectedExcerpt,search:()=>researchSelectedExcerpt(true),
+          applyText:applyRecognizedText,inReview:reviewBridge.isExcerptInReview(pick),onQuickReview:study?quickReviewSelectedExcerpt:undefined,editCard:editSelectedCard,lookup:lookupSelectedExcerpt,search:()=>researchSelectedExcerpt(true),
           speak:()=>speech.toggle(excerptContent(selectionRef.current)),canSpeak:speech.supported,research:()=>researchSelectedExcerpt(),
           extras:pick?.mediaRange?[{id:"play",title:t("播放片段","Play clip"),run:()=>{
             if(!guardExcerptPending())return;
@@ -1731,34 +1752,13 @@ function ReaderSession(props:Props){
       <p className="ar-lookup-definition">{definition.body}</p>
     </CommonDialog>}
     {textbox && <form className="ar-reader-pop ar-reader-settings ar-textbox-editor" role="dialog" aria-label={t("文本框批注","Text annotation")} onKeyDown={e=>{
-      if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229&&!busy){
-        e.preventDefault();e.stopPropagation();
-        if(editedTextbox){
-          void confirmMarginAction(t("放弃文本框批注","Discard text annotation"),t("当前文本框有未保存的内容，确定放弃吗？","This text annotation has unsaved text. Discard it?"),t("放弃","Discard"))
-            .then(ok=>{if(ok&&alive.current)setTextbox(null);});
-        }else setTextbox(null);
-      }
+      if(e.key==="Escape"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229&&!busy){e.preventDefault();e.stopPropagation();if(editedTextbox)void confirmMarginAction(t("放弃文本框批注","Discard text annotation"),t("当前文本框有未保存的内容，确定放弃吗？","This text annotation has unsaved text. Discard it?"),t("放弃","Discard")).then(ok=>{if(ok&&alive.current)setTextbox(null);});else setTextbox(null);}
     }} onSubmit={e=>{e.preventDefault();if(!textbox.textContent?.trim())return;void exclusive(async()=>{if(await saveInk(textbox) && alive.current)setTextbox(null);});}}>
       <label className="ar-textbox-field"><span>{t("文本框批注","Text annotation")}</span><textarea autoFocus required readOnly={busy} rows={3} value={textbox.textContent??""} onChange={e=>setTextbox({...textbox,textContent:e.target.value})}/></label>
-      <div className="ar-textbox-actions"><button type="button" disabled={busy} onClick={()=>{
-        if(editedTextbox){
-          void confirmMarginAction(t("放弃文本框批注","Discard text annotation"),t("当前文本框有未保存的内容，确定放弃吗？","This text annotation has unsaved text. Discard it?"),t("放弃","Discard"))
-            .then(ok=>{if(ok&&alive.current)setTextbox(null);});
-        }else setTextbox(null);
-      }}>{t("取消","Cancel")}</button><button className="ar-primary-btn" disabled={busy||!textbox.textContent?.trim()}>{t("保存","Save")}</button></div></form>}
-    {virtual && <VirtualPages key={virtual.id} doc={doc} page={page} mode={virtual.mode} study={study}
-      target={virtual.target} selection={virtual.selection} selections={virtual.selections} {...virtualBindings}/>}
-    {fold&&fold.scope===foldScope&&<ReaderPDFFoldEditor key={fold.session.key} scopeKey={foldScope}
-      pageCount={fold.session.document.pageCount} page={fold.page} initial={fold.session.previous} newFoldID={fold.session.expected.foldID}
-      busy={busy} error={folds.error} conflict={folds.conflict} onSave={value=>folds.savePrepared(fold.session,value)}
-      onClose={()=>{foldRequest.current++;setFold(current=>current===fold?null:current);}}/>}
+      <div className="ar-textbox-actions"><button type="button" disabled={busy} onClick={()=>{if(editedTextbox)void confirmMarginAction(t("放弃文本框批注","Discard text annotation"),t("当前文本框有未保存的内容，确定放弃吗？","This text annotation has unsaved text. Discard it?"),t("放弃","Discard")).then(ok=>{if(ok&&alive.current)setTextbox(null);});else setTextbox(null);}}>{t("取消","Cancel")}</button><button className="ar-primary-btn" disabled={busy||!textbox.textContent?.trim()}>{t("保存","Save")}</button></div></form>}
+    {virtual && <VirtualPages key={virtual.id} doc={doc} page={page} mode={virtual.mode} study={study} target={virtual.target} selection={virtual.selection} selections={virtual.selections} {...virtualBindings}/>}
+    {fold&&fold.scope===foldScope&&<ReaderPDFFoldEditor key={fold.session.key} scopeKey={foldScope} pageCount={fold.session.document.pageCount} page={fold.page} initial={fold.session.previous} newFoldID={fold.session.expected.foldID} busy={busy} error={folds.error} conflict={folds.conflict} onSave={value=>folds.savePrepared(fold.session,value)} onClose={()=>{foldRequest.current++;setFold(current=>current===fold?null:current);}}/>}
   </section></EpubThumbnailSource>;
 }
-function formatTime(ms:number){
-  const s=Math.floor(Math.max(0,ms)/1000);
-  return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+"."+String(Math.floor(ms%1000)).padStart(3,"0");
-}
-
-function reportBox(id:string,applied:boolean,error?:string){
-  finishPresentation({id},applied,error);
-}
+function formatTime(ms:number){const s=Math.floor(Math.max(0,ms)/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+"."+String(Math.floor(ms%1000)).padStart(3,"0");}
+function reportBox(id:string,applied:boolean,error?:string){finishPresentation({id},applied,error);}

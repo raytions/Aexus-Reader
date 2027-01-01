@@ -61,16 +61,6 @@ pub async fn reorganize_document<R:Runtime>(window:WebviewWindow<R>,state:State<
 }
 
 #[tauri::command]
-pub async fn set_study_graph_layout<R:Runtime>(
-    window:WebviewWindow<R>,state:State<'_,AppState>,study_set_id:String,expected_revision:i64,
-    expected_style:aexus_core::MindMapLayoutStyle,style:aexus_core::MindMapLayoutStyle
-)->Result<Value,String>{
-    require_workspace(&window)?;
-    core_db_task(state, move |db| db.set_study_graph_layout(&study_set_id, expected_revision, expected_style, style)
-        .map(|(study,revision)| serde_json::json!({"study":study,"revision":revision}))).await
-}
-
-#[tauri::command]
 pub fn make_mindmap_showcase() -> Workbook {
     aexus_mind::showcase::workbook()
 }
@@ -207,7 +197,7 @@ pub async fn generate_review_deck<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<usize, String> {
+) -> Result<Value, String> {
     require_workspace(&window)?;
     let input: GenerateDeck = json_arguments(&request, "需要 JSON 参数")?;
     let options = aexus_core::db::review_deck::ReviewDeckGenerationOptions {
@@ -218,8 +208,11 @@ pub async fn generate_review_deck<R: Runtime>(
         split_cloze: input.split_cloze,
         ..Default::default()
     };
-    core_db_task(state, move |db| db.generate_review_deck(&input.study_set_id, &options)
-        .map(|cards| cards.len())).await
+    core_db_task(state, move |db| {
+        db.generate_review_deck(&input.study_set_id, &options)
+            .map(|cards| serde_json::json!(cards.len()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -269,17 +262,6 @@ pub async fn create_workbook_replay_json<R: Runtime>(
         let _retained = stage.keep();
         Ok(serde_json::json!({"path":path,"revision":revision}))
     }).await
-}
-
-#[tauri::command]
-pub async fn create_outline_json<R: Runtime>(
-    window: WebviewWindow<R>,
-    mode: State<'_, crate::presentation::HostWindowMode>,
-    path: PathBuf,
-    data: Value,
-) -> Result<String, String> {
-    standalone_output(&window, &mode, &path)?;
-    core_task(move || aexus_core::exporters::create_outline_json(&path, &data)).await
 }
 
 #[tauri::command]

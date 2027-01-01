@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookText, Check, Globe, HardDrive, Settings, Type, X } from "lucide-react";
+import { AxSelect, type AxSelectOption } from "./AxSelect";
 import { useAexusStore, useAexusFields } from "../../store/useAexusStore";
 import { useText } from "../../store/i18n";
 import { THEME_OPTIONS } from "../../types/aexus";
@@ -83,21 +84,30 @@ function FontSelectorRow({
     setDraft(!known ? value : "");
   }, [value, isPreset, systemFonts]);
   const selectValue = customMode ? "__custom__" : value;
+  const options = useMemo<AxSelectOption[]>(() => [
+    ...presets.map(option => ({ value: option.id, label: t(option.zh, option.en), group: t("推荐预设", "Presets") })),
+    ...systemFonts.map(font => ({
+      value: font,
+      label: font,
+      group: t(`系统已安装字体 (${systemFonts.length})`, `System fonts (${systemFonts.length})`),
+    })),
+    { value: "__custom__", label: t("手动输入字体名…", "Enter font name…"), group: t("自定义", "Custom") },
+  ], [presets, systemFonts, t]);
   const commitCustom = () => {
     const cleaned = sanitizeFontName(draft);
     onCommit(cleaned);
   };
   return <div className="ax-font-row">
     <div className="ax-settings-inline-row">
-      <label className="ax-settings-inline-label" htmlFor={id}>{label}</label>
-      <select
-        id={id}
+      <span className="ax-settings-inline-label" id={id}>{label}</span>
+      <AxSelect
+        size="sm"
         className="ax-font-select"
         aria-label={label}
         disabled={disabled}
         value={selectValue}
-        onChange={e => {
-          const next = e.currentTarget.value;
+        options={options}
+        onChange={next => {
           if (next === "__custom__") {
             setCustomMode(true);
             return;
@@ -106,15 +116,7 @@ function FontSelectorRow({
           setDraft("");
           onCommit(next);
         }}
-      >
-        <optgroup label={t("推荐预设", "Presets")}>
-          {presets.map(option => <option key={option.id} value={option.id}>{t(option.zh, option.en)}</option>)}
-        </optgroup>
-        {systemFonts.length > 0 && <optgroup label={t(`系统已安装字体 (${systemFonts.length})`, `System fonts (${systemFonts.length})`)}>
-          {systemFonts.map(font => <option key={font} value={font}>{font}</option>)}
-        </optgroup>}
-        <option value="__custom__">{t("手动输入字体名…", "Enter font name…")}</option>
-      </select>
+      />
     </div>
     {customMode && <div className="ax-font-custom">
       <input
@@ -277,15 +279,15 @@ function LibrarySettings({ onClose, anchor = "left", libraryOptions }: Props) {
         />
         <div className="ax-settings-inline-row">
           <span className="ax-settings-inline-label"><Type size={14} strokeWidth={1.6} />{t("兜底方案", "Fallback stack")}</span>
-          <select
+          <AxSelect
+            size="sm"
             className="ax-font-select"
             aria-label={t("兜底方案", "Fallback stack")}
             disabled={locked}
             value={mdTypography.fallback}
-            onChange={e => void save(() => setSetting(MARKDOWN_FALLBACK_FONT_KEY, e.currentTarget.value))}
-          >
-            {FALLBACK_FONT_PRESETS.map(option => <option key={option.id} value={option.id}>{t(option.zh, option.en)}</option>)}
-          </select>
+            options={FALLBACK_FONT_PRESETS.map(option => ({ value: option.id, label: t(option.zh, option.en) }))}
+            onChange={next => void save(() => setSetting(MARKDOWN_FALLBACK_FONT_KEY, next))}
+          />
         </div>
         <div className="ax-font-preview" style={{ fontFamily: mdTypography.fontFamily }}>
           <span>{t("中英文混排 · Markdown 2026", "Mixed CJK & Latin · 中英文混排")}</span>

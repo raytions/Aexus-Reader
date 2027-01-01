@@ -27,10 +27,12 @@ import { HIGHLIGHT_PALETTE } from "../../types/aexus";
 import { ThemePopover } from "../common/ThemePopover";
 import { MindMapWorkspace, type MindMapWorkspaceHandle } from "../mindmap/MindMapWorkspace";
 import { resolveExcerptTarget, resolveSurvivingAnchor } from "../mindmap/workbookEditing";
+import { deleteStudyExcerptRecorded } from "./studyExcerptDeletion";
 import { studySession } from "../mindmap/WorkbookSession";
 import { LibraryPackageExport } from "../library/LibraryPackageExport";
 import { pngMap, saveOutput } from "../mindmap/LiveCodeExport";
 import { DocumentPdfExport } from "../reader/DocumentPdfExport";
+import { useStudyFullscreenAutoHide } from "../reader/useFullscreenAutoHide";
 import { DocumentReaderPane, supportedReaderTools } from "../reader/DocumentReaderPane";
 import { StudyResearchDrawer, runResearchBrowser } from "./StudyResearchDrawer";
 
@@ -700,6 +702,7 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       placement.focus(result.linkedNodeID);
       return result;
     },
+    onDeleteExcerpt:async excerpt=>{const ok=await deleteStudyExcerptRecorded(study.id,excerpt.id);if(ok)await Promise.all([loadExcerpts(),refreshLibrary()]);return ok;},
     onExcerptCreated:async (ex,node,ownsSelection,options)=>{
       const ownerStage=stage.current;
       const owns=()=>!!ownerStage?.isConnected && ownerStage===stage.current && ownsStudy() && !!ownsSelection?.();
@@ -709,8 +712,8 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
       if (options?.revealMap) await revealExcerptMap(owns);
     },
   };
-  const refreshReaderExcerpts = async () => {
-    const [,,reloaded]=await Promise.all([loadExcerpts(),refreshLibrary(),mind.current?.reload()]);
+  const refreshReaderExcerpts = async (options?: { workbookSynced?: boolean }) => {
+    const [,,reloaded]=await Promise.all([loadExcerpts(),refreshLibrary(),options?.workbookSynced?true:mind.current?.reload()]);
     if (reloaded===false) throw new Error(t("未能刷新学习集脑图","The study workbook could not be refreshed"));
   };
   function captureExcerptIntent() {
@@ -1190,11 +1193,10 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     title: t("自动摘录设置", "Automatic Excerpt Settings"),
     items: [
       autoAddItem,
+      { id: "auto-title", controlId: "study.autoExcerpt.asTitle", title: t("摘录自动设为标题", "Auto-set excerpts as card titles"), selected: settings["study.auto-excerpt-as-title"]==="true", toggle: true, onClick: () => action(() => setSetting("study.auto-excerpt-as-title", String(settings["study.auto-excerpt-as-title"]!=="true"))) },
       { id: "auto-ocr", title: t("截图摘录自动识别文字", "Auto-OCR image excerpts"), selected: study.autoOcr, toggle: true, onClick: () => action(() => persist(current => ({ autoOcr: !current.autoOcr }))) },
-      { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true,
-        onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
-      { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true,
-        onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
+      { id: "continuous-excerpt", title: t("连续框选后直接保存摘录", "Save consecutive excerpts"), selected: settings["excerpt.continuous"]==="true", toggle:true, onClick:()=>action(()=>setSetting("excerpt.continuous",String(settings["excerpt.continuous"]!=="true"))) },
+      { id: "expand-rect", title: t("矩形选区横向扩至版心", "Expand selection to text width"), selected: settings["excerpt.auto-horizontal-expand"]==="true", toggle:true, onClick:()=>action(()=>setSetting("excerpt.auto-horizontal-expand",String(settings["excerpt.auto-horizontal-expand"]!=="true"))) },
     ],
   }, placementSection];
   function activateTool(id:ReaderToolMode) {
@@ -1245,26 +1247,12 @@ function Study({ study, dbPath, initialDocId, initialPage, openTocImport }: Prop
     id: "lasso-mode",
     title: t("套索摘录模式", "Lasso Excerpt Mode"),
     items: [
-      {
-        id: "lassoExcerpt",
-        title: t("自由套索摘录", "Freehand Lasso"),
-        subtitle: t("自由勾画轮廓，保留真实形状生成图形卡片", "Draw any freehand contour to create a graphic card"),
-        icon: "lasso",
-        selected: currentTool === "lassoExcerpt",
-        onClick: () => activateTool("lassoExcerpt"),
-      },
-      {
-        id: "rectExcerpt",
-        title: t("矩形套索摘录", "Rectangle Lasso"),
-        subtitle: t("拖拽矩形框选，直接生成矩形图形卡片", "Drag a rectangle to create a rectangular image card"),
-        icon: <StudyReaderGlyph kind="marqueeSelect"/>,
-        selected: currentTool === "rectExcerpt",
-        onClick: () => activateTool("rectExcerpt"),
-      },
+      { id: "lassoExcerpt", title: t("自由套索摘录", "Freehand Lasso"), subtitle: t("自由勾画轮廓，保留真实形状生成图形卡片", "Draw any freehand contour to create a graphic card"), icon: "lasso", selected: currentTool === "lassoExcerpt", onClick: () => activateTool("lassoExcerpt") },
+      { id: "rectExcerpt", title: t("矩形套索摘录", "Rectangle Lasso"), subtitle: t("拖拽矩形框选，直接生成矩形图形卡片", "Drag a rectangle to create a rectangular image card"), icon: <StudyReaderGlyph kind="marqueeSelect"/>, selected: currentTool === "rectExcerpt", onClick: () => activateTool("rectExcerpt") },
     ],
   }];
-  const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]);
-  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
+  const otherStudies = useMemo(() => studySets.filter(s => !s.isTrashed && s.id !== study.id), [studySets, study.id]), studyFullscreen = useStudyFullscreenAutoHide(doc?.format, immersive, view, organizer.expanded, stage, Boolean(menu), useAexusStore(s => s.headlessHost));
+  return <section className="study-shell" data-study-view={view} data-organizer-expanded={organizer.expanded} data-fullscreen-autohide={studyFullscreen.autoHide?"true":undefined} data-fullscreen-chrome-visible={studyFullscreen.autoHide?String(studyFullscreen.visible):undefined} data-study-set-id={study.id} data-active-document-id={doc?.id} data-reference-document-id={referenceID??undefined} data-has-selected-topic={hasMap && hasSelectedTopic} data-split-orientation={orientation} data-research-enabled={research}>
     {platform === "macos" && <div className="study-title-rail" data-tauri-drag-region/>}
     {immersive && <div className="study-immersive-pill" role="toolbar" aria-label={t("沉浸阅读悬浮栏","Immersive study controls")}>
       <button type="button" title={t("返回文库","Library")} onClick={() => action(() => routeAway({kind:"library",section:"studySets"}))}><ReaderGlyph kind="home" size={16}/></button>

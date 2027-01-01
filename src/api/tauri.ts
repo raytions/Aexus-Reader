@@ -4,6 +4,7 @@ import { loadPdfSelectionLines } from "./pdfSelection";
 import { renderPdfPage } from "./pdfRaster";
 import { computeMindmapLayout } from "./mapLayout";
 import { readMediaBase64 } from "./mediaPreview";
+import type { PdfPageLink } from "../components/reader/pdfLinks";
 import type { AnkiStudyExportOptions } from "../types/studyExport";
 import { tocApi } from "./toc";
 import { readerTranslationApi } from "./readerTranslation";
@@ -19,6 +20,23 @@ import { systemAccentApi } from "./systemAccent";
 import { inspectorColorsApi } from "./inspectorColors";
 import type { StudyExcerptCatalog } from "../types/studyExcerptCatalog";
 import type { StudyWorkbookEnvelope } from "../types/studyWorkbook";
+import type {
+  DocumentOcrBatchOptions,
+  DocumentOcrBatchSummary,
+  DocumentOcrStatus,
+  OcrLanguageOption,
+  OcrPageOptions,
+  OcrResult,
+} from "../types/ocr";
+import type {
+  MindMapColorTheme,
+  MindMapReviewAddRequest,
+  MindMapReviewAddResult,
+  MindMapReviewRemoveRequest,
+  MindMapReviewRemoveResult,
+  ReviewDeckGenerationOptions,
+  StudyReviewMembership,
+} from "../types/reviewSync";
 import type {
   AexusDocument,
   AttachExcerptInput,
@@ -303,6 +321,8 @@ export const api = {
   },
   getPdfTextSpans: (documentId: string, pageIndex: number) =>
     invoke<PdfTextSpan[]>("get_pdf_text_spans", { documentId, pageIndex }),
+  getPdfPageLinks: (documentId: string, pageIndex: number) =>
+    invoke<PdfPageLink[]>("get_pdf_page_links", { documentId, pageIndex }),
   getPdfSelectionLines: loadPdfSelectionLines,
   getDocumentSearchIndex: (documentId: string, ocrOnly = false) =>
     invoke<{pageIndex:number;rawText:string;ocrText:string}[]>("get_document_search_index", { documentId, ocrOnly }),
@@ -315,15 +335,31 @@ export const api = {
   saveMarkdownContent: (documentId: string, content: string) =>
     invoke<AexusDocument>("save_markdown_content", { documentId, content }),
   presentReaderDefinition: (term: string) => invoke<void>("present_reader_definition", { term }),
-  indexOcrPage: (documentId: string, pageIndex: number) =>
-    invoke<void>("index_ocr_page", { documentId, pageIndex }),
-  runOcrOnRegion: (documentId: string, pageIndex: number, rect: CodableRect) =>
-    invoke<{ text: string; engine: string; confidence: number }>("run_ocr_on_region", {
+  listOcrLanguages: () => invoke<OcrLanguageOption[]>("list_ocr_languages"),
+  getDocumentOcrStatus: (documentId: string) =>
+    invoke<DocumentOcrStatus>("get_document_ocr_status", { documentId }),
+  startDocumentOcr: (documentId: string, options: DocumentOcrBatchOptions) =>
+    invoke<DocumentOcrBatchSummary>("start_document_ocr", { documentId, options }),
+  cancelDocumentOcr: (documentId: string) =>
+    invoke<boolean>("cancel_document_ocr", { documentId }),
+  indexOcrPage: (documentId: string, pageIndex: number, options?: OcrPageOptions) =>
+    invoke<void>("index_ocr_page", {
+      documentId,
+      pageIndex,
+      ...(options?.languages ? { languages: options.languages } : {}),
+      ...(options?.mode ? { mode: options.mode } : {}),
+      ...(options?.joinParagraphs !== undefined ? { joinParagraphs: options.joinParagraphs } : {}),
+      ...(options?.forceReocr !== undefined ? { forceReocr: options.forceReocr } : {}),
+    }),
+  runOcrOnRegion: (documentId: string, pageIndex: number, rect: CodableRect, options?: OcrPageOptions) =>
+    invoke<OcrResult>("run_ocr_on_region", {
       documentId,
       pageIndex,
       rect,
+      ...(options?.languages ? { languages: options.languages } : {}),
+      ...(options?.mode ? { mode: options.mode } : {}),
+      ...(options?.joinParagraphs !== undefined ? { joinParagraphs: options.joinParagraphs } : {}),
     }),
-
   listExcerpts: (studySetId?: string | null, documentId?: string | null) =>
     invoke<Excerpt[]>("list_excerpts", {
       studySetId: studySetId ?? null,
@@ -390,7 +426,7 @@ export const api = {
   getLiveCodeTemplates: () =>
     invoke<{
       templates: { id: string; name: string; format: "markdown" | "mermaid"; code: string }[];
-      themes: { id: string; nameZh: string; nameEn: string; rootFill: string; rainbow: string[] }[];
+      themes: MindMapColorTheme[];
     }>("get_live_code_templates"),
 
   listFlashcards: (studySetId?: string | null, dueOnly = false) =>
@@ -402,6 +438,12 @@ export const api = {
   refreshReviewQuestions: (cardIds:string[]) => invoke<ReviewQuestionRefresh>("refresh_existing_review_questions",{cardIds}),
   syncStudyFlashcards: (studySetId: string) =>
     invoke<number>("sync_study_flashcards", { studySetId }),
+  addMindmapNodesToReview: (request: MindMapReviewAddRequest) =>
+    invoke<MindMapReviewAddResult>("add_mindmap_nodes_to_review", { request }),
+  removeMindmapNodesFromReview: (request: MindMapReviewRemoveRequest) =>
+    invoke<MindMapReviewRemoveResult>("remove_mindmap_nodes_from_review", { request }),
+  getStudyReviewMembership: (studySetId: string, nowMs?: number) =>
+    invoke<StudyReviewMembership>("get_study_review_membership", { studySetId, nowMs: nowMs ?? null }),
   previewFlashcardRatings: (cardId: string) =>
     invoke<ReviewSchedulePreview[]>("preview_flashcard_ratings", { cardId }),
   rateFlashcard: (cardId: string, rating: number, durationMs?: number) =>

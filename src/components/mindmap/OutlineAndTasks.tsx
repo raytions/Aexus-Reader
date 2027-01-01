@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ChevronRight, FileText, Image as ImageIcon, LocateFixed, MoreHorizontal, Plus, Search } from "lucide-react";
 import { confirmAction } from "../../api/confirmAction";
+import { AxSegmented } from "../common/AxSelect";
 import { HIGHLIGHT_PALETTE, type Sheet, type Topic, type TaskInfo } from "../../types/aexus";
 import { useNativeClipboardActions, type NativeClipboardCommand, type NativeClipboardOwner } from "./useNativeClipboardActions";
 import { useAexusStore } from "../../store/useAexusStore";
@@ -31,6 +32,9 @@ interface OutlineProps {
   onEditAll?:(update:(sheets:Sheet[])=>void)=>void;
   onSelectMany?:(ids:string[])=>void;
   onNavigateSheet?:(sheetId:string,topicId:string)=>void;
+  reviewNodeIds?:ReadonlySet<string>;
+  onAddToReview?:(nodeIds:string[])=>void;
+  onRemoveFromReview?:(nodeIds:string[])=>void;
 }
 type OutlineAction = "indent" | "outdent" | "up" | "down" | "before" | "after" | "parent" | "delete";
 function family(sheet:Sheet,row:Entry) {
@@ -64,7 +68,7 @@ function treeAction(sheet:Sheet,id:string,action:OutlineAction,title:string):str
   }
 }
 
-export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit}:OutlineProps) {
+export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwner,deleteRef,onSelect,onRename,onAddChild,onToggleCollapse,onEdit,onShowMap,onJumpSource,studySetId,allSheets,focusId,onEditAll,onSelectMany,onNavigateSheet,displaySheet,onHiddenEdit,reviewNodeIds,onAddToReview,onRemoveFromReview}:OutlineProps) {
   const scope=useContext(StandaloneOwnerContext);
   const platform=useAexusStore(s=>s.platform), documents=useAexusStore(s=>s.documents);
   const docTitles=useMemo(()=>new Map(documents.map(d=>[d.id,d.title])),[documents]);
@@ -322,6 +326,13 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       push("rename", t("重命名", "Rename"), () => begin(topic));
       if (onShowMap) push("show-map", t("在导图中显示", "Focus in Mind Map"), () => onShowMap(topic.id));
       if (onJumpSource) push("show-source", t("查看原文", "Show Source"), () => onJumpSource(topic.id, new DOMRect(x, y, 1, 1)), sourcesFor(topic).length > 0);
+      if (studySetId && onAddToReview) {
+        const targetIds = selection.length > 1 ? selection.map(r => r.topic.id) : [topic.id];
+        push("add-review", t("添加到复习…", "Add to Review…"), () => onAddToReview(targetIds));
+        if (onRemoveFromReview && targetIds.some(id => reviewNodeIds?.has(id))) {
+          push("remove-review", t("从复习移除", "Remove from Review"), () => onRemoveFromReview(targetIds));
+        }
+      }
       if (onEdit) {
         specs.push({ kind: "separator" });
         push("child", t("添加子主题", "Add Subtopic"), () => onAddChild(topic.id), true, isMac ? "⇥" : "Tab");
@@ -448,7 +459,9 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
       <OutlinePanelButton name="outline-filter-panel" model={model}/><OutlinePanelButton name="outline-sort-panel" model={model}/>
       <OutlinePanelButton name="outline-expand-level-panel" model={model} disabled={!onEdit||!projected.length}/>
       <OutlinePanelButton name="outline-more-panel" model={model}/>
-      {selectedRows.length>1&&<><small>{t("已选 ","Selected ")}{selectedRows.length}</small><OutlinePanelButton name="outline-batch-color-panel" model={model} disabled={!onEdit}/></>}
+      {selectedRows.length>1&&<><small>{t("已选 ","Selected ")}{selectedRows.length}</small><OutlinePanelButton name="outline-batch-color-panel" model={model} disabled={!onEdit}/>
+        {studySetId&&onAddToReview&&<button type="button" data-control-id="outline.batch.addToReview" onClick={()=>onAddToReview(localSelection.map(r=>r.topic.id))}>{t("添加到复习…","Add to review…")}</button>}
+        {studySetId&&onRemoveFromReview&&localSelection.some(r=>reviewNodeIds?.has(r.topic.id))&&<button type="button" data-control-id="outline.batch.removeFromReview" onClick={()=>onRemoveFromReview(localSelection.map(r=>r.topic.id))}>{t("移出复习","Remove review")}</button>}</>}
     </header>
     <OutlineStudyPanels model={model} actions={{changeDepth,batch,canEdit:!!onEdit,hasRows:projected.length>0,recall,
       canIndent:!!onEdit&&!!current&&current.topic.id!==sheet.root.id&&family(sheet,current).i>0,
@@ -567,6 +580,8 @@ export function OutlineView({sheet,selectedTopicId,selectedTopicIds,clipboardOwn
           return <button key={action} role="menuitem" disabled={blocked} onClick={()=>run(menuRow.topic.id,action)}>{t(zh,en)}</button>;
         })}
         <button role="menuitem" disabled={!canRemove(localSelection)} onClick={()=>removeSelection(localSelection)}>{t("删除主题","Delete topic")}</button></>}
+      {studySetId&&onAddToReview&&<button role="menuitem" onClick={()=>{const ids=localSelection.length>1?localSelection.map(r=>r.topic.id):[menuRow.topic.id];setMenu(null);onAddToReview(ids);}}>{t("添加到复习…","Add to review…")}</button>}
+      {studySetId&&onRemoveFromReview&&(localSelection.length>1?localSelection.some(r=>reviewNodeIds?.has(r.topic.id)):reviewNodeIds?.has(menuRow.topic.id))&&<button role="menuitem" onClick={()=>{const ids=localSelection.length>1?localSelection.map(r=>r.topic.id):[menuRow.topic.id];setMenu(null);onRemoveFromReview(ids);}}>{t("从复习移除","Remove from review")}</button>}
       {onShowMap&&<button role="menuitem" onClick={()=>{setMenu(null);onShowMap(menuRow.topic.id);}}>{t("在导图中显示","Show on map")}</button>}
       {onJumpSource&&<button role="menuitem" disabled={!sourcesFor(menuRow.topic).length} onClick={e=>{const r=e.currentTarget.getBoundingClientRect();setMenu(null);onJumpSource(menuRow.topic.id,r);}}>{t("查看原文","Show source")}</button>}
     </div>}
@@ -696,17 +711,19 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
   };
   return <div ref={taskPanel} className="mm-detail mm-task-detail">
     <header className="mm-tools"><strong>{tasks.length} {t("项任务","tasks")}</strong>
-      <select aria-label={t("任务筛选","Task filter")} value={filter} onChange={e=>setFilter(e.target.value)}>{[["all","全部","All"],["open","未完成","Open"],["done","已完成","Done"],["unscheduled","未排期","Unscheduled"]].map(([id,zh,en])=><option key={id} value={id}>{t(zh,en)}</option>)}</select>
+      <AxSegmented aria-label={t("任务筛选","Task filter")} value={filter} options={[{value:"all",label:t("全部","All")},{value:"open",label:t("未完成","Open")},{value:"done",label:t("已完成","Done")},{value:"unscheduled",label:t("未排期","Unscheduled")}]} onChange={setFilter}/>
       <input type="search" value={query} aria-label={t("搜索任务","Search tasks")} onChange={e=>setQuery(e.target.value)} placeholder={t("搜索任务或负责人","Find tasks or assignees")}/>
       <button onClick={()=>setSort(!sort)} aria-pressed={sort}>{t("截止日期","Due")}</button>
-      <select aria-label={t("时间轴刻度","Timeline scale")} value={scale} onChange={e=>setScale(+e.target.value)}><option value={32}>{t("日","Day")}</option><option value={14}>{t("周","Week")}</option><option value={5}>{t("月","Month")}</option></select>
+      <AxSegmented aria-label={t("时间轴刻度","Timeline scale")} value={String(scale)} options={[{value:"32",label:t("日","Day")},{value:"14",label:t("周","Week")},{value:"5",label:t("月","Month")}]} onChange={v=>setScale(Number(v))}/>
       <button onClick={()=>{setToday(true);requestAnimationFrame(()=>scroll.current?.querySelector(".mm-today")?.scrollIntoView({block:"nearest",inline:"center"}));}}>{t("今天","Today")}</button>
       {onEdit&&<button onClick={e=>open(tracked,e.currentTarget.getBoundingClientRect())}><Plus size={14}/>{t("追踪主题","Track topic")}</button>}
     </header>
     {tasks.length?<div className="mm-timeline" ref={scroll}><div style={{minWidth:width+232}}>
-      <div className="mm-taskrow"><strong>{t("主题 / 负责人","Topic / Assignee")}</strong><div className="mm-track" style={{width}}>
+      <div className="mm-taskrow mm-taskrow-head"><strong>{t("主题 / 负责人","Topic / Assignee")}</strong><div className="mm-track" style={{width}}>
         {Array.from({length:Math.ceil(days/stride)},(_,i)=><small key={i} style={{left:i*stride*unit}}>{iso(start+i*stride).slice(5)}</small>)}
-        {today>=start&&today<=end&&<i className="mm-today" style={{left:(today-start)*unit}}/>}</div></div>
+      </div></div>
+      <div className="mm-timeline-body">
+      {today>=start&&today<=end&&<i className="mm-today" style={{left:232+(today-start)*unit}}/>}
       {filtered.map(n=>{
         const from=day(n.task?.start)??day(n.task?.due), to=day(n.task?.due)??from, p=progress.get(n.id)??0;
         const span=drag?.id===n.id?range(drag,drag.delta):[from,to];
@@ -714,7 +731,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
         return <div key={n.id} className="mm-taskrow"><div className="mm-tasklabel">
           <input type="checkbox" checked={p>=100} aria-label={t("完成任务","Complete task")} onChange={()=>apply(n.id,{progress:p>=100?0:100})}/>
           <button onClick={e=>open(n,e.currentTarget.getBoundingClientRect())} title={paths.get(n.id)}>{n.title}<small>{n.task?.assignee} · {p}%</small></button></div>
-          <div className="mm-track" style={{width}}>{a!==null&&b!==null?<button className="mm-interval" style={{left:(a-start)*unit,width:Math.max(8,(b-a+1)*unit)}} title={iso(a)+" — "+iso(b)}
+          <div className="mm-track" style={{width}}>{a!==null&&b!==null?<button className="mm-interval" style={{left:(a-start)*unit,width:Math.max(18,(b-a+1)*unit)}} title={iso(a)+" — "+iso(b)}
             aria-label={n.title+" "+iso(a)+" — "+iso(b)} onDoubleClick={e=>open(n,e.currentTarget.getBoundingClientRect())} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open(n,e.currentTarget.getBoundingClientRect());}}}
             onPointerDown={e=>{if(!onEdit||e.button!==0||from===null||to===null)return;
               const edge=(e.target as HTMLElement).closest<HTMLElement>("[data-edge]")?.dataset.edge;
@@ -734,7 +751,7 @@ export function TaskBoardView({sheet,onToggleTask,onEdit,onShowMap,selectedTopic
             }}><i style={{width:p+"%"}}/>{onEdit&&<><span data-edge="start"/><span data-edge="due"/></>}</button>
             :<button onClick={e=>open(n,e.currentTarget.getBoundingClientRect())}>{t("未排期","Unscheduled")}</button>}</div></div>;
       })}
-      {!filtered.length&&<p className="mm-empty">{t("没有符合条件的任务","No matching tasks")}</p>}</div></div>
+      {!filtered.length&&<p className="mm-empty">{t("没有符合条件的任务","No matching tasks")}</p>}</div></div></div>
       :<div className="mm-empty">{t("当前画布暂无任务","No tasks in this sheet")}</div>}
     {editId&&(()=>{
       const taskDirty=draft.assignee!==baseline.current.assignee||draft.start!==baseline.current.start||draft.due!==baseline.current.due||(progressEdited.current&&draft.progress!==baseline.current.progress);

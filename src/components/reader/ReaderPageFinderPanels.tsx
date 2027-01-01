@@ -1,8 +1,7 @@
 import { useActiveReaderRow } from "./readerDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { CheckSquare, Layers, Pencil, Trash2, X } from "lucide-react";
+import { confirmAction } from "../../api/confirmAction";
 import { ActionMenu, type ActionItem } from "../common/ActionMenu";
 import { ReaderGlyph } from "../common/ReaderGlyph";
 import { ReaderThumbnailImage } from "./ReaderThumbnailImage";
@@ -40,8 +39,13 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     const cur=bookmarkStateRef.current;
     if(cur.editing===null || cur.draft===cur.savedNote)return true;
     const msg=t("当前书签备注有未保存的编辑，继续将会放弃修改。确定继续？","This bookmark note has unsaved changes. Continuing will discard them. Continue?");
-    if(isTauri())return confirmDialog(msg,{title:t("放弃未保存的书签备注","Discard unsaved bookmark note"),kind:"warning",okLabel:t("放弃","Discard"),cancelLabel:t("取消","Cancel")});
-    return window.confirm(msg);
+    return confirmAction({
+      title: t("放弃未保存的书签备注", "Discard unsaved bookmark note"),
+      message: msg,
+      kind: "warning",
+      okLabel: t("放弃", "Discard"),
+      cancelLabel: t("取消", "Cancel"),
+    });
   },[t]);
   const [menu,setMenu]=useState<{anchor:DOMRect;items:ActionItem[]}|null>(null),scroll=useRef<HTMLDivElement>(null);
   const layerPanel=useRef<HTMLDivElement>(null),layerTrigger=useRef<HTMLButtonElement>(null);
@@ -63,6 +67,8 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   const groups=useMemo(()=>{const map=new Map<number,PageAnnotation[]>();for(const annotation of marks){const group=map.get(annotation.pageIndex)??[];group.push(annotation);map.set(annotation.pageIndex,group);}return [...map];},[marks]);
   const inkCounts=new Map(groups.map(([p,rows])=>[p,rows.length]));
   const notePages=useMemo(()=>new Set(notes.map(n=>n.pageIndex)),[notes]);
+  const annotationPageCount=useMemo(()=>new Set([...groups.map(([p])=>p),...notes.map(n=>n.pageIndex)]).size,[groups,notes]);
+  const annotationTotalCount=marks.length+notes.length;
   const annotated=new Set([...bookmarks,...excerptCounts.keys(),...inkCounts.keys(),...notePages].filter(p=>p>=0&&p<count));
   const pages=tab===1?bookmarks:onlyAnnotated?[...annotated].sort((a,b)=>a-b):Array.from({length:count},(_,i)=>i);
   useEffect(()=>{noteRequestRef.current++;setOnlyAnnotated(false);setEditing(null);setMenu(null);setShowLayers(false);setSelecting(false);setSelectedIds(new Set());},[doc.id,tab]);
@@ -91,9 +97,13 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     const msg=clearAll
       ? t(`确定清空当前文档的全部 ${ids.length} 处标注？清空后可按撤销恢复。`,`Clear all ${ids.length} annotations in this document? You can undo afterwards.`)
       : t(`确定删除已选中的 ${ids.length} 处标注？`,`Delete ${ids.length} selected annotations?`);
-    const ok=isTauri()
-      ? await confirmDialog(msg,{title:clearAll?t("清空标注","Clear annotations"):t("删除标注","Delete annotations"),kind:"warning",okLabel:clearAll?t("清空","Clear"):t("删除","Delete"),cancelLabel:t("取消","Cancel")})
-      : window.confirm(msg);
+    const ok=await confirmAction({
+      title:clearAll?t("清空标注","Clear annotations"):t("删除标注","Delete annotations"),
+      message:msg,
+      kind:"warning",
+      okLabel:clearAll?t("清空","Clear"):t("删除","Delete"),
+      cancelLabel:t("取消","Cancel"),
+    });
     if(!ok||!aliveRef.current)return;
     setDeletingInk(true);
     try{
@@ -111,6 +121,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
     const panel=layerPanel.current;
     (panel?.querySelector<HTMLElement>("select, input, button, [tabindex='0']")??panel)?.focus();
     const escape=(event:KeyboardEvent)=>{
+      if(event.defaultPrevented||document.querySelector('dialog[open],[aria-modal="true"]'))return;
       if(event.key!=="Escape"||event.isComposing||event.keyCode===229)return;
       event.preventDefault();event.stopPropagation();
       setShowLayers(false);layerTrigger.current?.focus();
@@ -167,7 +178,7 @@ export function ReaderPageFinderPanels({doc,page,tab,excerpts,ink,inkLayers,note
   return <div id={panelID} className="ar-finder-panel" role="tabpanel" aria-labelledby={labelledBy} aria-label={labelledBy?undefined:tab===1?t("书签","Bookmarks"):tab===3?t("标注","Annotations"):t("缩略图","Thumbnails")} data-nav-tab={tab} data-finder-tab={tab}>
     {tab===1&&<header className="ar-bookmark-header"><span>{t("当前第 ","Current ")}{page+1} {unit}</span><button type="button" disabled={saving&&editing===page} data-bookmarked={bookmarks.includes(page)} onClick={()=>toggleBookmark(page)}><ReaderGlyph kind="bookmark" size={14}/>{bookmarks.includes(page)?t("取消书签","Remove bookmark"):t("添加书签","Add bookmark")}</button></header>}
     {tab===5&&<header className="ar-thumbnail-header"><button type="button" aria-pressed={!onlyAnnotated} onClick={()=>setOnlyAnnotated(false)}>{t("全部","All")} ({count})</button><button type="button" aria-pressed={onlyAnnotated} onClick={()=>setOnlyAnnotated(true)}>{t("已批注","Annotated")} ({annotated.size})</button>{doc.format==="pdf"&&<button type="button" className="ar-finder-organize" aria-label={t("重组书页","Organize pages")} onClick={()=>reorganize(page)}><ReaderGlyph kind="copy" size={15}/></button>}</header>}
-    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{groups.length} {t("页","pages")} · {marks.length} {t("处标注","annotations")}</span>
+    {tab===3&&<header className="ar-annotation-header"><ReaderGlyph kind="pen" size={12}/><span>{annotationPageCount} {t("页","pages")} · {annotationTotalCount} {t("处标注","annotations")}</span>
       <div className="ar-annotation-actions">
         {removeInk&&marks.length>0&&<>
           <button type="button" disabled={deletingInk} aria-pressed={selecting} title={t("多选删除标注","Select annotations to delete")} aria-label={t("多选删除标注","Select annotations to delete")} onClick={()=>{setSelecting(v=>!v);setSelectedIds(new Set());}}><CheckSquare size={13.5}/></button>

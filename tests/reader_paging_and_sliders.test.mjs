@@ -205,7 +205,7 @@ test('PDF viewport, toolbar mode changes, paired edges and focus exclusions',opt
     await pageAt(page,n);
   }
   await openDisplay(page);
-  assert.equal(await page.locator('.ar-reader-settings select').count(),0,'reader actions menu must not duplicate page layout selector');
+  assert.equal(await page.locator('.ar-reader-settings select, .ar-reader-settings [role="radiogroup"]').count(),0,'reader actions menu must not duplicate page layout selector');
   await page.locator('.ar-reader-settings button').first().press('Escape');
   assert.ok(await page.locator(port).evaluate(e=>e===document.activeElement));
   await openDisplay(page);
